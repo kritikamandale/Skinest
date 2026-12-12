@@ -13,6 +13,7 @@ Usage:
 """
 
 import asyncio
+import secrets
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -776,7 +777,7 @@ async def seed_admins(session: AsyncSession) -> list[User]:
         user = User(
             id=uuid.uuid4(),
             email=data["email"],
-            hashed_password=hash_password("Admin@12345"),
+            hashed_password=hash_password(secrets.token_urlsafe(48)),
             full_name=data["full_name"],
             role="ADMIN",
             is_verified=True,
@@ -808,7 +809,7 @@ async def seed_dermatologists(session: AsyncSession) -> list[User]:
         user = User(
             id=uuid.uuid4(),
             email=data["email"],
-            hashed_password=hash_password("Derm@12345"),
+            hashed_password=hash_password(secrets.token_urlsafe(48)),
             full_name=data["full_name"],
             role="DERMATOLOGIST",
             is_verified=True,
@@ -860,7 +861,7 @@ CATEGORY_DEFAULT_IMAGES = {
 }
 
 
-async def seed_products(session: AsyncSession, approval_derm_id: uuid.UUID) -> None:
+async def seed_products(session: AsyncSession, approval_derm_id: uuid.UUID | None) -> None:
     print("  Seeding products...")
     all_products = (
         NYKAA_PRODUCTS + MINIMALIST_PRODUCTS + DERMACO_PRODUCTS
@@ -919,7 +920,7 @@ async def seed_products(session: AsyncSession, approval_derm_id: uuid.UUID) -> N
             store_links=p.get("store_links", []),
             pregnancy_safe=p.get("pregnancy_safe"),
             is_new=p.get("is_new", False),
-            is_dermatologist_approved=p.get("is_dermatologist_approved", False),
+            is_dermatologist_approved=approval_derm_id is not None and p.get("is_dermatologist_approved", False),
             approval_dermatologist_id=approval_derm_id if p.get("is_dermatologist_approved") else None,
             rating_avg=p.get("rating_avg", 0.0),
             review_count=p.get("review_count", 0),
@@ -978,13 +979,15 @@ async def main(reset: bool = False) -> None:
     async with factory() as session:
         async with session.begin():
             if reset:
+                if not settings.is_development:
+                    raise ValueError("Reset is available only in development")
                 await reset_seed_tables(session)
 
-            admins = await seed_admins(session)
-            derms = await seed_dermatologists(session)
-
-            # Use first dermatologist as the approval signatory for seeded products
-            approval_id = derms[0].id if derms else (admins[0].id if admins else uuid.uuid4())
+            approval_id = None
+            if settings.is_development:
+                await seed_admins(session)
+                derms = await seed_dermatologists(session)
+                approval_id = derms[0].id if derms else None
             await seed_products(session, approval_id)
             await seed_platform_settings(session)
 

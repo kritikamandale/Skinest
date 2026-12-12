@@ -44,7 +44,7 @@ pillow==12.3.0
 tensorflow-cpu==2.18.0
 
 # Pinecone vector store (optional — leave PINECONE_API_KEY blank to use PostgreSQL fallback)
-# pinecone-client==5.0.1
+pinecone-client==5.0.1
 
 # PostgreSQL vector extension (pgvector)
 pgvector==0.3.5

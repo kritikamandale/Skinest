@@ -54,4 +54,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    pass
+    for table in _PUBLIC_CATALOG_TABLES:
+        for action in ("select", "insert", "update", "delete"):
+            op.execute(f"DROP POLICY IF EXISTS {table}_{action}_policy ON {table}")
+        op.execute(f"""CREATE POLICY {table}_policy ON {table} FOR ALL
+            USING (true) WITH CHECK (current_setting('app.rls_bypass', true) = 'on')""")

@@ -444,7 +444,7 @@ Path params: `{kebab-case}` for multi-word, `{id}` for UUIDs.
 | Frontend Hosting | Vercel | — | Next.js deployment |
 | Backend Hosting | Railway | — | FastAPI deployment |
 | Database Hosting | AWS RDS | — | Managed PostgreSQL |
-| Object Storage | AWS S3 | — | Temporary image storage |
+| Object Storage | AWS S3 | — | Optional storage configuration outside the browser scan flow |
 | Cache Hosting | AWS ElastiCache | — | Managed Redis |
 | AI Model | Claude (Anthropic) | claude-sonnet-4-6 | Skin recommendations |
 | Vector Database | Pinecone | — | Product embedding search |
@@ -1201,32 +1201,10 @@ interface PaginatedResponse<T> {
 ### 12.2 Skin Scan Pipeline
 
 ```
-1. User opens /scan page
-   → TensorFlow.js loads model from /public/models/
-   → react-webcam streams camera feed
-
-2. In-browser analysis (TF.js — no data leaves device)
-   → Face detection → landmark extraction
-   → Classify: skin_type, conditions[], confidence_scores
-   → Extract: 512-dimensional feature vector
-
-3. POST /api/v1/scan/submit
-   {
-     feature_vector: float[512],
-     skin_type: "oily",
-     conditions: ["acne", "pigmentation"],
-     confidence_score: 0.87,
-     lighting_quality: 0.92
-   }
-   → Validate vector dimension (must be 512)
-   → Validate confidence thresholds
-   → Flag Fitzpatrick IV-VI with confidence < 0.70 (bias warning)
-   → Store SkinScan (image_permanently_deleted = TRUE)
-   → Return scan_id
-
-4. Privacy guarantee:
-   → Raw face image NEVER leaves the browser
-   → Only feature vector + labels sent to server
+1. The browser loads the four classifiers and crops the detected face from the captured frame.
+2. The models estimate skin type, tone and condition. The acne model supplies acne severity.
+3. The browser sends structured predictions, available confidence values, a timestamp and the model version to the scan endpoint. Manual selections are marked as self-reported.
+4. The API validates the payload, checks the user quota and stores the scan and conditions. Older clients can supply a 512-element vector for validation. Camera pixels stay in the browser.
 ```
 
 ### 12.3 Questionnaire & Climate Context
@@ -1254,28 +1232,10 @@ interface PaginatedResponse<T> {
      - UserProfile (Fitzpatrick scale, city)
      - Climate data (from Redis / Open-Meteo)
 
-2. Build structured prompt → POST to Claude API
-   (claude-sonnet-4-6 via httpx REST)
-
-3. Claude response includes:
-   - 3 products per category (from Nykaa/Minimalist/Dermaco)
-   - Morning & night routine steps
-   - Ingredients to use / avoid
-   - Lifestyle change recommendations
-   - 8-week roadmap (week-by-week targets)
-
-4. Product embedding refinement (optional)
-   → pgvector (local) or Pinecone (cloud)
-   → Rank products by embedding similarity to conditions
-
-5. Store Recommendation in DB
-   → metadata_json: routines, tips, ingredient lists
-   → roadmap_json: 8-week structured plan
-   → Estimate monthly cost in INR
-
-6. If Fitzpatrick IV-VI or confidence < threshold:
-   → Set requires_derm_review = true
-   → Add to dermatologist review queue
+2. Retrieve active catalogue products from Pinecone when configured or from PostgreSQL.
+3. Filter known ingredient matches against the submitted allergens and generate a routine using Groq or the local catalogue fallback.
+4. Match selections to catalogue records, check the output and persist the recommendation and progress entry.
+5. Queue recommendations that need clinician review, including local fallback results.
 ```
 
 ### 12.5 Dermatologist Review (Phase 8)
@@ -1345,7 +1305,7 @@ interface PaginatedResponse<T> {
 
 | Concern | Implementation |
 |---|---|
-| Face images | Never stored — only 512-dim feature vectors |
+| Face images | Browser scan sends structured predictions or manual selections |
 | S3 URLs | Presigned, 60-second expiry |
 | S3 Lifecycle | Auto-delete after 1 day |
 | EXIF data | Stripped server-side via Sharp/Pillow |

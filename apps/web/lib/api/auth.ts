@@ -3,7 +3,7 @@
  * Used from server actions and client components (never stores tokens).
  */
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "";
 
 export interface ApiError {
   detail: string;

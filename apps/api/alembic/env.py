@@ -54,4 +54,8 @@ def run_migrations_online() -> None:
 if context.is_offline_mode():
     run_migrations_offline()
 else:
-    run_migrations_online()
+    if config.attributes.get("connection") is not None:
+        context.configure(connection=config.attributes["connection"], target_metadata=target_metadata)
+        context.run_migrations()
+    else:
+        run_migrations_online()

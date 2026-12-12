@@ -10,19 +10,20 @@
 --   Supabase Dashboard -> SQL Editor -> paste -> Run.
 --   1. Replace <STRONG_PASSWORD> below with a strong random value
 --      (e.g. `openssl rand -hex 24`). Do NOT reuse the postgres password.
---   2. After it succeeds, update apps/api/.env DATABASE_URL (see bottom).
+--   2. After it succeeds, set APP_DATABASE_URL (see bottom).
 -- =============================================================================
 
 -- 1) Create the role (NOBYPASSRLS is the whole point). Re-runnable.
 DO $$
+DECLARE app_password text := '<STRONG_PASSWORD>';
 BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'skinest_app') THEN
-    ALTER ROLE skinest_app WITH LOGIN PASSWORD '<STRONG_PASSWORD>'
-      NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
-  ELSE
-    CREATE ROLE skinest_app WITH LOGIN PASSWORD '<STRONG_PASSWORD>'
-      NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+  IF length(app_password) < 24 THEN
+    RAISE EXCEPTION 'Set a unique application-role password of at least 24 characters';
   END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'skinest_app') THEN
+    CREATE ROLE skinest_app;
+  END IF;
+  EXECUTE format('ALTER ROLE skinest_app WITH LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS', app_password);
 END
 $$;
 
@@ -49,7 +50,7 @@ FROM pg_roles WHERE rolname = 'skinest_app';
 -- the *app* as skinest_app. Through the Supabase transaction pooler the username
 -- is "<role>.<project-ref>", i.e.:
 --
---   DATABASE_URL=postgresql://skinest_app.qskkiyrufzbrorjiujdm:<STRONG_PASSWORD>@aws-1-ap-south-1.pooler.supabase.com:6543/postgres
+--   APP_DATABASE_URL=postgresql://skinest_app.qskkiyrufzbrorjiujdm:<STRONG_PASSWORD>@aws-1-ap-south-1.pooler.supabase.com:6543/postgres
 --
 -- If the password contains reserved URL characters, percent-encode them
 -- (@ -> %40, # -> %23, etc.). A hex password avoids this entirely.

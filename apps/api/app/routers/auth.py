@@ -15,7 +15,7 @@ from jwt import InvalidTokenError as JWTError
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.database import get_db
+from app.core.database import get_auth_db, get_db
 from app.core.dependencies import (
     get_client_ip,
     get_current_user,
@@ -71,7 +71,7 @@ class MessageResponse(BaseModel):
 async def register_user(
     request: Request,
     body: UserRegister,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_auth_db)],
     redis=Depends(get_redis),
 ):
     ip = get_client_ip(request)
@@ -99,7 +99,7 @@ async def register_user(
 async def register_dermatologist(
     request: Request,
     body: DermatologistRegister,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_auth_db)],
     redis=Depends(get_redis),
 ):
     ip = get_client_ip(request)
@@ -129,7 +129,7 @@ async def register_dermatologist(
 async def login(
     request: Request,
     body: UserLogin,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_auth_db)],
     redis=Depends(get_redis),
 ):
     ip = get_client_ip(request)
@@ -164,7 +164,7 @@ async def login(
 async def refresh_token(
     request: Request,
     body: RefreshTokenRequest,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_auth_db)],
     redis=Depends(get_redis),
 ):
     ip = get_client_ip(request)
@@ -238,7 +238,7 @@ async def logout(
 )
 async def verify_email(
     body: VerifyEmailRequest,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_auth_db)],
     redis=Depends(get_redis),
 ):
     try:
@@ -263,7 +263,7 @@ async def verify_email(
 async def resend_otp(
     request: Request,
     body: ResendOtpRequest,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_auth_db)],
     redis=Depends(get_redis),
 ):
     from sqlalchemy import select
@@ -295,7 +295,7 @@ async def resend_otp(
 async def forgot_password(
     request: Request,
     body: ForgotPasswordRequest,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_auth_db)],
     redis=Depends(get_redis),
 ):
     await auth_service.initiate_password_reset(db, redis, body.email)
@@ -317,7 +317,7 @@ async def forgot_password(
 )
 async def reset_password(
     body: ResetPasswordRequest,
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_auth_db)],
     redis=Depends(get_redis),
 ):
     # ResetPasswordRequest uses otp field name — here it carries the reset token

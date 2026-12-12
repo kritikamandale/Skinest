@@ -32,7 +32,7 @@ ConditionNameEnum = Enum(
 )
 
 SeverityEnum = Enum(
-    "none", "mild", "moderate", "severe",
+    "none", "mild", "moderate", "severe", "ungraded",
     name="severity_enum",
     create_constraint=True,
 )

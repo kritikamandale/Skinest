@@ -62,7 +62,7 @@ async def _write_audit(
         entity_type=entity_type,
         entity_id=entity_id,
         ip_address=ip_address,
-        metadata_=metadata,
+        metadata_={key: value for key, value in (metadata or {}).items() if key in {"old_role", "new_role"}},
     )
     db.add(log)
 
@@ -676,15 +676,24 @@ async def regenerate_product_embedding(
     if not product:
         raise HTTPException(status_code=404, detail="Product not found or inactive")
 
-    # In a real system this would enqueue a Celery/RQ task to re-embed via Pinecone.
-    # Here we mark the embedding as stale so the background worker picks it up.
-    await db.execute(text(
-        "UPDATE product_embeddings SET updated_at = '2000-01-01' WHERE product_id = :pid"
-    ), {"pid": str(product_id)})
+    from app.core.config import settings
+    from app.ml.product_embeddings import ProductEmbeddingService
+
+    if not settings.pinecone_api_key:
+        raise HTTPException(status_code=409, detail="Vector search is disabled. Catalogue search uses PostgreSQL.")
+    indexer = ProductEmbeddingService()
+    record = {key: getattr(product, key) for key in (
+        "id", "product_name", "brand", "category", "targets_conditions", "skin_types_suitable",
+        "key_ingredients", "climate_zones_suitable",
+    )}
+    try:
+        await indexer.upsert_products([record])
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Product indexing unavailable") from exc
     await _write_audit(db, admin_id, "product_embedding_regenerate", "product", product_id, ip)
     await db.commit()
 
-    return {"product_id": product_id, "status": "queued", "message": "Embedding marked for regeneration"}
+    return {"product_id": product_id, "status": "indexed", "message": "Embedding regenerated"}
 
 
 # ---------------------------------------------------------------------------
@@ -777,7 +786,7 @@ async def get_audit_logs(
             entity_id=r.entity_id,
             ip_address=r.ip_address,
             timestamp=r.timestamp,
-            metadata=r.metadata_,
+            metadata={key: value for key, value in (r.metadata_ or {}).items() if key in {"role", "erased", "old_role", "new_role"}},
         )
         for r in rows
     ]

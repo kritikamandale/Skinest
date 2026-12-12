@@ -7,7 +7,6 @@ import redis.asyncio as aioredis
 from app.core.config import settings
 
 async def test():
-    print(f"Redis URL: {settings.redis_url}")
     try:
         r = aioredis.from_url(str(settings.redis_url), socket_timeout=3)
         await r.ping()
@@ -16,4 +15,5 @@ async def test():
     except Exception as e:
         print(f"Redis Error: {e}")
 
-asyncio.run(test())
+if __name__ == "__main__":
+    asyncio.run(test())

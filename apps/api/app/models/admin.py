@@ -71,6 +71,8 @@ class ReviewQueue(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
     priority: Mapped[str] = mapped_column(ReviewPriorityEnum, default="normal", nullable=False)
     status: Mapped[str] = mapped_column(ReviewStatusEnum, default="pending", nullable=False, index=True)
+    review_started_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    patient_encrypted_note: Mapped[Optional[str]] = mapped_column(Text)
     reviewer_notes: Mapped[Optional[str]] = mapped_column(Text)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 

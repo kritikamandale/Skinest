@@ -82,6 +82,7 @@ export const PUBLIC_PREFIXES = [
   "/verify-email",
   "/privacy",
   "/terms",
+  "/api/health",
   "/api/auth",
   "/api/proxy", // proxy handles its own Bearer token auth + Origin CSRF check
   "/_next",
@@ -154,7 +155,7 @@ export default auth((req: NextRequest & { auth: any }) => {
     const onboardingStatus: string = (session.user as any).onboardingStatus ?? "not_started";
     if (onboardingStatus !== "completed") {
       const activeStep = ONBOARDING_STEP_PATH[onboardingStatus] ?? "/onboarding/questionnaire";
-      if (pathname === "/dashboard") {
+      if (pathname !== activeStep && /^\/(dashboard|onboarding|history|progress|results|roadmap|scan|questionnaire)(\/|$)/.test(pathname)) {
         return NextResponse.redirect(new URL(activeStep, req.url));
       }
     }

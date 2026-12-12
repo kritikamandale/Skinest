@@ -69,6 +69,9 @@ function buildCSP(isScanRoute) {
 }
 
 const nextConfig = {
+  output: process.env.NEXT_STANDALONE === "1" ? "standalone" : undefined,
+  outputFileTracingRoot: require("path").join(__dirname, "../.."),
+  serverExternalPackages: ["sharp"],
   reactStrictMode: true,
   poweredByHeader: false,  // Remove X-Powered-By: Next.js
 
@@ -151,7 +154,7 @@ const nextConfig = {
   },
 
   experimental: {
-    serverComponentsExternalPackages: ["sharp"],
+
     // Speed up dev/prod compilation: transform barrel imports from these heavy
     // libraries into direct deep imports so Next only compiles the icons/exports
     // actually used, instead of the whole package. Big win for on-demand dev

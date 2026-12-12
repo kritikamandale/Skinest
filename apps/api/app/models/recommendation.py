@@ -86,6 +86,9 @@ class Recommendation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 class RecommendationProduct(UUIDPrimaryKeyMixin, Base):
     __tablename__ = "recommendation_products"
 
+    derm_action: Mapped[Optional[str]] = mapped_column(String(20))
+    derm_override_note: Mapped[Optional[str]] = mapped_column(Text)
+
     recommendation_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("recommendations.id", ondelete="CASCADE"),
         nullable=False, index=True,

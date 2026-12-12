@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 from typing import Optional
 
 from cryptography.fernet import Fernet
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -79,11 +79,9 @@ def _age_group(dob: Optional[date]) -> Optional[str]:
         return None
     today = date.today()
     age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
-    brackets = [(18, "18–24"), (25, "25–34"), (35, "35–44"), (45, "45–54"), (55, "55–64")]
-    for lower, label in brackets:
-        if age < lower + (10 if lower < 55 else 100):
-            if age >= lower:
-                return label
+    for upper, label in [(18, "Under 18"), (25, "18-24"), (35, "25-34"), (45, "35-44"), (55, "45-54"), (65, "55-64")]:
+        if age < upper:
+            return label
     return "65+"
 
 
@@ -126,7 +124,7 @@ async def get_review_queue(
             selectinload(ReviewQueue.recommendation).selectinload(Recommendation.scan),
         )
         .where(
-            ReviewQueue.assigned_to == dermatologist_id,
+            or_(ReviewQueue.assigned_to == dermatologist_id, ReviewQueue.assigned_to.is_(None)),
         )
     )
 
@@ -165,7 +163,7 @@ async def get_review_queue(
         skin_type = None
         fitzpatrick = None
         if scan and scan.raw_analysis_json:
-            skin_type = scan.raw_analysis_json.get("skin_type")
+            skin_type = scan.skin_type
             fitzpatrick = scan.raw_analysis_json.get("fitzpatrick_tone")
 
         # Filter by skin_type if requested
@@ -228,8 +226,9 @@ async def get_case_detail(
         select(ReviewQueue)
         .where(
             ReviewQueue.recommendation_id == recommendation_id,
-            ReviewQueue.assigned_to == dermatologist_id,
+            or_(ReviewQueue.assigned_to == dermatologist_id, ReviewQueue.assigned_to.is_(None)),
         )
+        .with_for_update()
         .options(selectinload(ReviewQueue.recommendation))
     )
     rq: Optional[ReviewQueue] = (await db.execute(rq_q)).scalar_one_or_none()
@@ -238,6 +237,7 @@ async def get_case_detail(
 
     rec: Recommendation = rq.recommendation
 
+    rq.assigned_to = dermatologist_id
     # Mark in_review + stamp start time if first open
     if rq.status == "pending":
         rq.status = "in_review"
@@ -257,7 +257,7 @@ async def get_case_detail(
     skin_type = None
     fitzpatrick = None
     if scan and scan.raw_analysis_json:
-        skin_type = scan.raw_analysis_json.get("skin_type")
+        skin_type = scan.skin_type
         fitzpatrick = scan.raw_analysis_json.get("fitzpatrick_tone")
 
     conditions: list[ConditionDetail] = []
@@ -316,9 +316,7 @@ async def get_case_detail(
         climate_zone=env.climate_zone if env else None,
         avg_humidity_pct=env.avg_humidity_pct if env else None,
         uv_index=env.uv_index if env else None,
-        water_hardness=q_resp.water_hardness if q_resp else (
-            env.water_hardness if env else None
-        ),
+        water_hardness=env.water_hardness if env else None,
         current_routine_items=_current_routine_items(routine),
         diagnosed_conditions=list(q_resp.diagnosed_conditions or []) if q_resp else [],
         medication_affects_skin=q_resp.medication_affects_skin if q_resp else None,

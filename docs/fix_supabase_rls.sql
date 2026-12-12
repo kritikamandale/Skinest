@@ -40,37 +40,20 @@ END;
 $$ LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = public, pg_temp;
 
 -- Audit trigger function (SECURITY DEFINER with explicit search_path)
-CREATE OR REPLACE FUNCTION audit_trigger_fn()
-RETURNS TRIGGER AS $$
-DECLARE
-    _user_id UUID;
-    _metadata JSONB;
-BEGIN
-    BEGIN
-        _user_id := current_setting('app.current_user_id', true)::UUID;
-    EXCEPTION WHEN OTHERS THEN
-        _user_id := NULL;
-    END;
-
-    IF TG_OP = 'DELETE' THEN
-        _metadata := to_jsonb(OLD);
-        INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, timestamp, metadata)
-        VALUES (gen_random_uuid(), _user_id, 'DELETE', TG_TABLE_NAME, OLD.id, NOW(), _metadata);
-        RETURN OLD;
-    ELSIF TG_OP = 'UPDATE' THEN
-        _metadata := jsonb_build_object('old', to_jsonb(OLD), 'new', to_jsonb(NEW));
-        INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, timestamp, metadata)
-        VALUES (gen_random_uuid(), _user_id, 'UPDATE', TG_TABLE_NAME, NEW.id, NOW(), _metadata);
-        RETURN NEW;
-    ELSIF TG_OP = 'INSERT' THEN
-        _metadata := to_jsonb(NEW);
-        INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, timestamp, metadata)
-        VALUES (gen_random_uuid(), _user_id, 'INSERT', TG_TABLE_NAME, NEW.id, NOW(), _metadata);
-        RETURN NEW;
-    END IF;
-    RETURN NULL;
-END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp;
+CREATE OR REPLACE FUNCTION public.audit_trigger_fn() RETURNS trigger
+        LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+        DECLARE actor uuid := public.app_current_user_id();
+        BEGIN
+            IF TG_TABLE_NAME = 'users' AND TG_OP = 'DELETE' THEN
+                INSERT INTO public.audit_logs(id, action, entity_type, timestamp)
+                VALUES (gen_random_uuid(), TG_OP, TG_TABLE_NAME, now());
+            ELSE
+                INSERT INTO public.audit_logs(id, user_id, action, entity_type, entity_id, timestamp)
+                VALUES (gen_random_uuid(), actor, TG_OP, TG_TABLE_NAME,
+                        CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END, now());
+            END IF;
+            RETURN NULL;
+        END $$;
 
 -- Revoke direct execution permissions from public & API roles
 REVOKE EXECUTE ON FUNCTION audit_trigger_fn() FROM PUBLIC, anon, authenticated;
@@ -211,6 +194,14 @@ WITH CHECK ((SELECT current_setting('app.rls_bypass', true)) = 'on' OR EXISTS (S
 CREATE POLICY review_queue_policy ON review_queue FOR ALL
 USING ((SELECT current_setting('app.rls_bypass', true)) = 'on' OR assigned_to = (SELECT app_current_user_id()))
 WITH CHECK ((SELECT current_setting('app.rls_bypass', true)) = 'on' OR assigned_to = (SELECT app_current_user_id()));
+
+CREATE POLICY review_queue_submit ON review_queue FOR INSERT
+        WITH CHECK (assigned_to IS NULL AND status = 'pending' AND EXISTS
+            (SELECT 1 FROM recommendations r WHERE r.id = recommendation_id
+             AND r.user_id = app_current_user_id()));
+CREATE POLICY review_queue_read_own ON review_queue FOR SELECT
+        USING (EXISTS (SELECT 1 FROM recommendations r WHERE r.id = recommendation_id
+               AND r.user_id = app_current_user_id()));
 
 -- 6B. PUBLIC CATALOG TABLES (Non-Overlapping Command Scoping)
 

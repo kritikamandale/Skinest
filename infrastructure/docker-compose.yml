@@ -28,7 +28,6 @@ services:
       PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     ports:
       - "5432:5432"
     networks:
@@ -51,7 +50,7 @@ services:
       --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD required}
       --appendonly yes
       --maxmemory 256mb
-      --maxmemory-policy allkeys-lru
+      --maxmemory-policy noeviction
     volumes:
       - redis_data:/data
     ports:
@@ -80,7 +79,7 @@ services:
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       SECRET_KEY: ${SECRET_KEY}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
       PINECONE_API_KEY: ${PINECONE_API_KEY}
       PINECONE_ENVIRONMENT: ${PINECONE_ENVIRONMENT}
       PINECONE_INDEX_NAME: ${PINECONE_INDEX_NAME:-skin-products}
@@ -101,18 +100,20 @@ services:
         condition: service_healthy
     volumes:
       - ../apps/api:/app
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    command: ["sh", "-ec", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"]
 
   # ---------------------------------------------------------------------------
   # Next.js Frontend
   # ---------------------------------------------------------------------------
   nextjs:
     build:
-      context: ../apps/web
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: apps/web/Dockerfile
+      target: development
     container_name: skin_nextjs
     restart: unless-stopped
     environment:
+      API_INTERNAL_URL: http://fastapi:8000
       NEXT_PUBLIC_API_URL: http://localhost:8000
       NEXT_PUBLIC_APP_URL: http://localhost:3000
       NEXTAUTH_URL: http://localhost:3000
@@ -128,9 +129,9 @@ services:
     depends_on:
       - fastapi
     volumes:
-      - ../apps/web:/app
-      - /app/node_modules
-      - /app/.next
+      - ../apps/web:/workspace/apps/web
+      - /workspace/apps/web/node_modules
+      - /workspace/apps/web/.next
 
   # ---------------------------------------------------------------------------
   # Nginx Reverse Proxy

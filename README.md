@@ -1,6 +1,6 @@
 # AI Skin Analysis Platform
 
-A production-grade AI-powered skin analysis and product recommendation platform for Indian users. Users capture their face via camera, the AI analyzes skin type and conditions, a lifestyle questionnaire adds contextual data, and the system recommends dermatologist-approved products from **Nykaa**, **Minimalist**, and **Dermaco**.
+A skin analysis and product recommendation platform for Indian users. The browser analyzes a camera frame, the user supplies lifestyle context, and the recommendation service selects catalogue products from **Nykaa**, **Minimalist**, and **Dermaco**.
 
 ---
 
@@ -9,7 +9,7 @@ A production-grade AI-powered skin analysis and product recommendation platform 
 ```
 skin-analysis-platform/
 ├── apps/
-│   ├── web/          Next.js 14 (App Router) — frontend
+│   ├── web/          Next.js 15 (App Router) — frontend
 │   └── api/          FastAPI (Python 3.11) — backend
 ├── packages/
 │   └── shared-types/ Shared TypeScript types
@@ -56,16 +56,17 @@ cd ../..
 
 ```bash
 cp .env.example .env.local
+cp apps/api/.env.example apps/api/.env
 cp .env.local.example apps/web/.env.local
 ```
 
-Fill in **all required secrets** (see `.env.example` for documentation on each variable).
+Set the PostgreSQL and Redis passwords in the root `.env.local`. In `apps/api/.env`, set `DATABASE_URL` and `REDIS_URL` to match those local services, including the database name. Set `NEXTAUTH_SECRET` for the web app and Compose.
 
 ### 3. Start infrastructure (Postgres + Redis)
 
 ```bash
 cd infrastructure
-docker compose up postgres redis -d
+docker compose --env-file ../.env.local up postgres redis -d
 cd ..
 ```
 
@@ -80,19 +81,19 @@ cd ../..
 ### 5. Start development servers
 
 ```bash
-# Option A — Turborepo (runs all apps in parallel)
-pnpm dev
+# In one terminal, from the repository root
+pnpm --filter @skin-analysis/web dev      # http://localhost:3000
 
-# Option B — individual
-pnpm --filter @skin-analysis/web dev      # http://localhost:3100
-pnpm --filter @skin-analysis/api dev      # http://localhost:8000
+# In a second terminal with the API virtual environment active
+cd apps/api
+python -m uvicorn app.main:app --reload --port 8000
 ```
 
 ### 6. Full Docker stack
 
 ```bash
 cd infrastructure
-docker compose up --build
+docker compose --env-file ../.env.local up --build
 ```
 
 Nginx reverse-proxies everything through `http://localhost:80`.
@@ -135,19 +136,15 @@ cd apps/api && alembic revision --autogenerate -m "description"
 
 ## Image Privacy
 
-All captured face images are:
-1. EXIF-stripped server-side via **Sharp** before storage
-2. Stored as presigned S3 URLs expiring in **60 seconds**
-3. Face-blurred after analysis completion
-4. **Permanently deleted** from S3 within 60 seconds via lifecycle policy
+The browser processes camera frames locally. The scan API receives structured predictions or manual selections and stores the scan record in PostgreSQL.
 
-See [docs/DATA_PRIVACY.md](docs/DATA_PRIVACY.md) for full compliance details.
+See [the data privacy documentation](docs/DATA_PRIVACY.md) for the data flow.
 
 ---
 
 ## Tech Stack
 
-- **Frontend**: Next.js 14, TypeScript, Tailwind CSS, shadcn/ui, Framer Motion
+- **Frontend**: Next.js 15, TypeScript, Tailwind CSS, shadcn/ui, Framer Motion
 - **Backend**: FastAPI, Pydantic v2, SQLAlchemy 2.0
 - **AI/ML**: TensorFlow.js (in-browser), scikit-learn + OpenCV (server), Groq LLM API (recommendations)
 - **Databases**: PostgreSQL 15, Redis 7, Pinecone (vectors)

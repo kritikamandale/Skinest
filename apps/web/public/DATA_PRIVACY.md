@@ -6,9 +6,9 @@ When you use the Skinest camera scan feature:
 
 1. **Your camera feed is processed entirely in your browser.** The video stream from your camera is analysed by a TensorFlow.js model that runs locally on your device — not on our servers.
 
-2. **Only skin characteristics are transmitted.** After analysis, we send a compact, mathematical representation of your skin's characteristics (a 512-number feature vector) to our server for validation and recommendation generation. This vector contains no visual information that could reconstruct your image.
+2. **Only structured scan results are transmitted.** The browser sends labels and available model scores. Manual selection sends the skin type and tone you choose.
 
-3. **Your photo is discarded immediately.** The captured frame is held in memory only long enough to complete the analysis (typically 2–5 seconds). It is never written to disk, never uploaded, and never stored. Every scan record in our database is marked `image_permanently_deleted = TRUE`.
+3. **Your photo is discarded immediately.** The captured frame is held in memory only long enough to complete the analysis and preview. It is never written to disk, never uploaded, and never stored. Every scan record in our database is marked `image_permanently_deleted = TRUE`.
 
 4. **EXIF metadata is stripped.** Before analysis, each captured frame is redrawn through the browser's Canvas API, which automatically removes all EXIF metadata (camera model, GPS location, timestamps) from the image data.
 
@@ -49,7 +49,7 @@ Your skin tone classification is stored alongside your scan data and is used onl
 
 This feature is designed to comply with India's **Digital Personal Data Protection Act 2023** (DPDP Act):
 
-- **Biometric data minimisation:** Raw facial images are classified as biometric data under the DPDP Act. We avoid storing them entirely — the mathematical feature vector is not biometric data because it cannot be used to identify you or reconstruct your image.
+- **Data minimisation:** Skin analysis runs on the device and the API stores structured results.
 - **Purpose limitation:** Scan data is used only for skin analysis and product recommendations, not for advertising, profiling, or sale to data fiduciaries.
 - **Consent:** You must provide explicit consent before the camera can be activated. Consent can be withdrawn at any time by deleting your account, which permanently removes all associated scan data.
 - **Data principal rights:** You may request a copy of your stored scan data or request deletion via Settings → Data & Privacy.
@@ -58,8 +58,8 @@ This feature is designed to comply with India's **Digital Personal Data Protecti
 
 ## Security
 
-- The feature vector is transmitted over HTTPS only.
-- Our server validates the feature vector's statistical properties to detect spoofed or malformed submissions.
+- The production web configuration uses HTTPS.
+- The server validates the submitted result fields, including bounds on model scores.
 - All scan records are stored in an encrypted PostgreSQL database.
 - Scan data is accessible only to your account; administrators can access it only for support purposes.
 

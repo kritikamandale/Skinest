@@ -2,6 +2,7 @@
 FastAPI injectable dependencies — auth, DB session, Redis, role guards.
 """
 
+import ipaddress
 import logging
 import time
 from typing import Annotated
@@ -205,11 +206,20 @@ def get_client_ip(request: Request) -> str:
     header is client-controlled and must not be trusted, so we fall back to the
     real socket peer to prevent IP spoofing of rate limits and audit logs.
     """
-    if settings.trust_proxy_headers:
-        forwarded = request.headers.get("X-Forwarded-For")
-        if forwarded:
-            return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    peer = request.client.host if request.client else "unknown"
+    if not settings.trust_proxy_headers:
+        return peer
+    try:
+        trusted = [ipaddress.ip_network(cidr) for cidr in settings.trusted_proxy_cidrs]
+        address = ipaddress.ip_address(peer)
+        chain = request.headers.get("X-Forwarded-For", "")
+        for hop in reversed(chain.split(",")):
+            if not hop.strip() or not any(address in network for network in trusted):
+                break
+            address = ipaddress.ip_address(hop.strip())
+        return str(address)
+    except ValueError:
+        return peer
 
 
 def get_user_agent(request: Request) -> str:

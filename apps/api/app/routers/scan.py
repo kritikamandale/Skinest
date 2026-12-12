@@ -2,7 +2,7 @@
 Scan router — feature vector submission, history, result retrieval.
 
 Privacy contract: the raw facial image NEVER reaches this server.
-Only the 512-dim feature vector and classification labels are accepted.
+The current client sends labels and available model scores.
 Every scan record is stored with image_permanently_deleted = TRUE.
 """
 
@@ -17,6 +17,7 @@ from sqlalchemy.orm import selectinload
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import require_user
+from app.models.user import User
 from app.models.scan import SkinCondition, SkinScan
 from app.schemas.scan import (
     PaginatedScans,
@@ -39,18 +40,11 @@ async def submit_scan(
     current_user=Depends(require_user),
 ):
     """
-    Accept the browser's skin analysis result (feature vector + labels only).
-
-    The 512-dim feature vector is cross-validated server-side:
-    - Dimension and range plausibility checks
-    - Confidence threshold enforcement
-    - Bias flag for Fitzpatrick IV-VI below 0.70 confidence
-
-    The scan is saved with image_permanently_deleted = TRUE regardless of
-    the analysis outcome — the server never receives a raw image.
+    Save structured predictions or an explicitly self-reported skin profile.
+    Legacy clients may include a vector for range and variance checks.
     """
-    # Enforce the per-user daily scan cap (MAX_SCANS_PER_USER_PER_DAY). Previously
-    # the setting existed but was never applied, so the limit was unbounded.
+    # Serialize quota checks with the scan insert for this user.
+    await db.execute(select(User.id).where(User.id == current_user.id).with_for_update())
     day_ago = datetime.now(timezone.utc) - timedelta(days=1)
     scans_today_q = await db.execute(
         select(func.count(SkinScan.id)).where(
@@ -68,21 +62,22 @@ async def submit_scan(
             ),
         )
 
-    validation = _analysis_svc.validate_feature_vector(
-        feature_vector=payload.feature_vector,
-        skin_type=payload.skin_type,
-        skin_type_confidence=payload.skin_type_confidence,
-        fitzpatrick_tone=payload.fitzpatrick_tone,
-    )
-
-    if not validation.is_valid:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail={
-                "message": "Feature vector validation failed",
-                "warnings": validation.warnings,
-            },
+    vector_stats = {}
+    warnings = []
+    bias_flag = False
+    if payload.feature_vector is not None:
+        validation = _analysis_svc.validate_feature_vector(
+            payload.feature_vector, payload.skin_type, payload.skin_type_confidence, payload.fitzpatrick_tone
         )
+        if not validation.is_valid:
+            raise HTTPException(status_code=422, detail={"message": "Feature vector validation failed", "warnings": validation.warnings})
+        vector_stats, warnings, bias_flag = validation.vector_stats, validation.warnings, validation.bias_flag
+    elif payload.model_version == "skin-multimodel-v2":
+        if payload.skin_type_confidence < 0.4:
+            raise HTTPException(status_code=422, detail="Skin type uncertain. Retake the scan or use manual input.")
+        if payload.tone_confidence < 0.7:
+            bias_flag = True
+            warnings.append("The photo-based tone estimate is uncertain. Check your tone before using these results.")
 
     scan = SkinScan(
         user_id=current_user.id,
@@ -97,9 +92,10 @@ async def submit_scan(
             "fitzpatrick_tone": payload.fitzpatrick_tone,
             "model_version": payload.model_version,
             "analysis_timestamp": payload.analysis_timestamp,
-            "vector_stats": validation.vector_stats,
-            "warnings": validation.warnings,
-            "bias_flag": validation.bias_flag,
+            "vector_stats": vector_stats,
+            "tone_confidence": payload.tone_confidence,
+            "warnings": warnings,
+            "bias_flag": bias_flag,
         },
     )
     db.add(scan)
@@ -119,7 +115,7 @@ async def submit_scan(
 
     await db.commit()
 
-    bias_message = validation.warnings[0] if validation.bias_flag and validation.warnings else None
+    bias_message = warnings[0] if bias_flag and warnings else None
 
     return ScanSubmitResponse(
         scan_id=scan.id,
@@ -127,7 +123,7 @@ async def submit_scan(
         fitzpatrick_tone=payload.fitzpatrick_tone,
         confidence=payload.skin_type_confidence,
         conditions_detected=len(payload.conditions),
-        bias_flag=validation.bias_flag,
+        bias_flag=bias_flag,
         bias_message=bias_message,
     )
 

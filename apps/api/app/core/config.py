@@ -3,6 +3,7 @@ Application configuration — reads all settings from environment variables.
 Pydantic Settings validates types and raises on missing required values at startup.
 """
 
+import os
 from functools import lru_cache
 from typing import Literal
 
@@ -11,6 +12,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _WEAK_SECRETS = frozenset({
     "change-me-dev", "change-me-in-production", "secret", "dev-secret",
+    "dev_secret_key_32_characters_minimum_length_required!",
+    "dev_jwt_secret_key_32_characters_minimum_length_required!",
+    "change-me-generate-with-openssl-rand-hex-32",
     "changeme", "your-secret-key", "supersecret",
 })
 
@@ -39,7 +43,7 @@ class Settings(BaseSettings):
     secret_key: str = Field(
         "dev_secret_key_32_characters_minimum_length_required!", min_length=32
     )
-    allowed_origins: list[str] = [
+    allowed_origins: list[str] | str = [
         "http://localhost:3000",
         "http://localhost:3100",
         "http://localhost:3001",
@@ -56,7 +60,8 @@ class Settings(BaseSettings):
     # rewrites the header). If the API is ever directly reachable, a client can
     # forge X-Forwarded-For to spoof its IP for rate-limiting and audit logs, so
     # this MUST be false in that case.
-    trust_proxy_headers: bool = True
+    trust_proxy_headers: bool = False
+    trusted_proxy_cidrs: list[str] = []
 
     @field_validator("allowed_origins", mode="before")
     @classmethod
@@ -276,7 +281,7 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     """Cached settings singleton — imported throughout the app."""
-    return Settings()
+    return Settings(_env_file=os.getenv("SKIN_ENV_FILE", ".env"))
 
 
 settings = get_settings()

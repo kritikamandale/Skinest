@@ -25,6 +25,8 @@ from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_verified_user
+from app.models.user import User
+from app.models.scan import SkinScan
 from app.models.progress import (
     InAppNotification,
     ProductFeedback,
@@ -123,6 +125,11 @@ async def create_progress_scan(
     current_user=Depends(get_current_verified_user),
 ):
     """Link a new scan result to an existing recommendation and compute delta metrics."""
+    await db.execute(select(User.id).where(User.id == current_user.id).with_for_update())
+    if body.scan_id and not await db.scalar(select(SkinScan.id).where(
+        SkinScan.id == body.scan_id, SkinScan.user_id == current_user.id
+    )):
+        raise HTTPException(status_code=404, detail="Scan not found.")
     # Validate recommendation ownership
     rec_result = await db.execute(
         select(Recommendation).where(
@@ -136,24 +143,19 @@ async def create_progress_scan(
 
     # Count existing scans to assign scan_number
     count_result = await db.execute(
-        select(func.count(ProgressScan.id)).where(
+        select(func.max(ProgressScan.scan_number)).where(
             ProgressScan.user_id == current_user.id,
-            ProgressScan.recommendation_id == body.recommendation_id,
         )
     )
     scan_number = (count_result.scalar() or 0) + 1
 
-    # Fetch baseline (scan_number=1) for delta
     baseline_result = await db.execute(
-        select(ProgressScan).where(
-            ProgressScan.user_id == current_user.id,
-            ProgressScan.recommendation_id == body.recommendation_id,
-            ProgressScan.scan_number == 1,
-        )
+        select(ProgressScan).where(ProgressScan.user_id == current_user.id)
+        .order_by(ProgressScan.scan_number, ProgressScan.scanned_at).limit(1)
     )
     baseline = baseline_result.scalar_one_or_none()
     baseline_score = baseline.overall_skin_score if baseline else body.overall_skin_score
-    delta = round(body.overall_skin_score - baseline_score, 2) if baseline else 0.0
+    delta = round(body.overall_skin_score - baseline_score, 2) if baseline_score is not None else 0.0
 
     # Build ProgressScan
     progress_scan = ProgressScan(
@@ -177,7 +179,6 @@ async def create_progress_scan(
             .options(selectinload(ProgressScan.metrics))
             .where(
                 ProgressScan.user_id == current_user.id,
-                ProgressScan.recommendation_id == body.recommendation_id,
                 ProgressScan.scan_number == scan_number - 1,
             )
         )
@@ -219,7 +220,7 @@ async def create_progress_scan(
     slow_progress = (
         scan_number >= 2
         and weeks_elapsed >= 8
-        and abs(delta) < (baseline_score * 0.05 if baseline_score else 5)
+        and baseline_score is not None and abs(delta) < (baseline_score * 0.05 if baseline_score else 5)
     )
 
     metrics_out = [
@@ -476,6 +477,14 @@ async def rate_product(
     current_user=Depends(get_current_verified_user),
 ):
     """Rate a recommended product (upsert by user+product)."""
+    if body.recommendation_product_id and not await db.scalar(
+        select(RecommendationProduct.id).join(Recommendation).where(
+            RecommendationProduct.id == body.recommendation_product_id,
+            RecommendationProduct.product_id == body.product_id,
+            Recommendation.user_id == current_user.id,
+        )
+    ):
+        raise HTTPException(status_code=404, detail="Recommended product not found.")
     existing_result = await db.execute(
         select(ProductFeedback).where(
             ProductFeedback.user_id == current_user.id,

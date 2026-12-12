@@ -1,10 +1,8 @@
 """
 Server-side skin analysis validation service.
 
-Privacy guarantee: no image ever reaches this service.
-Only the 512-dim MobileNetV2 feature vector and classification labels arrive
-from the browser. The service validates the vector's statistical properties
-to detect spoofed or corrupt submissions.
+Legacy scan clients may submit a 512-element vector for statistical checks.
+Current browser scans submit structured predictions through the scan router.
 
 Bias mitigation: Fitzpatrick tones IV-VI are flagged when confidence falls
 below 0.70, and a Sentry warning is emitted for any result below 0.65 to
@@ -80,6 +78,9 @@ class SkinAnalysisService:
             )
 
         arr = np.array(feature_vector, dtype=np.float32)
+
+        if not np.isfinite(arr).all():
+            return _fail("Feature vector contains non-finite values")
 
         # 2. Range — MobileNetV2 post-ReLU bottleneck should be non-negative and bounded
         if float(arr.min()) < VECTOR_MIN_VALID:

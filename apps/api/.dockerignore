@@ -1,0 +1,9 @@
+.env*
+*.log
+venv/
+.venv/
+**/__pycache__/
+.pytest_cache/
+.coverage
+.ruff_cache/
+app/ml/*.keras

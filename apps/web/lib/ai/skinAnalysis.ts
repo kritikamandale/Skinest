@@ -56,7 +56,7 @@ tf.serialization.registerClass(KerasNormalization);
 
 export type SkinType = "oily" | "dry" | "combination" | "normal" | "sensitive";
 export type FitzpatrickTone = "I" | "II" | "III" | "IV" | "V" | "VI";
-export type ConditionSeverity = "none" | "mild" | "moderate" | "severe";
+export type ConditionSeverity = "none" | "mild" | "moderate" | "severe" | "ungraded";
 export type AffectedZone =
   | "forehead" | "nose" | "cheeks" | "chin" | "under_eye" | "full_face";
 export type ConditionName =
@@ -79,11 +79,11 @@ export interface DetectedCondition {
 
 export interface SkinAnalysisResult {
   skin_type: SkinType;
-  skin_type_confidence: number;
+  skin_type_confidence: number | null;
+  tone_confidence: number | null;
   fitzpatrick_tone: FitzpatrickTone;
   conditions: DetectedCondition[];
-  lighting_quality_score: number;
-  feature_vector: number[];
+  lighting_quality_score: number | null;
   model_version: string;
   processed_locally: true;
   analysis_timestamp: string;
@@ -94,17 +94,17 @@ export interface SkinAnalysisResult {
 // ---------------------------------------------------------------------------
 
 const MODEL_URL = "/models/skin_condition/model.json";
-const MODEL_VERSION = "skin_condition_v1.0.0";
+const MODEL_VERSION = "skin-multimodel-v2";
 const SKIN_TYPE_MODEL_URL = "/models/skin_type/model.json";
 const TONE_MODEL_URL = "/models/tone/model.json";
 const ACNE_SEVERITY_MODEL_URL = "/models/acne_severity/model.json";
 const INPUT_SIZE = 224;
-const FEATURE_VECTOR_DIM = 512;
+
 const PRIMARY_THRESHOLD = 0.5;
-const SECONDARY_THRESHOLD = 0.3;
+
 
 const CLASS_NAMES = ["acne", "dark_spots", "oiliness", "wrinkles"] as const;
-type ModelClass = (typeof CLASS_NAMES)[number];
+
 
 const SKIN_TYPE_CLASSES = ["dry", "normal", "oily"] as const;
 const TONE_CLASSES = ["I", "II", "III", "IV", "V", "VI"] as const;
@@ -121,63 +121,34 @@ let acneSeverityModel: tf.LayersModel | null = null;
 let loadPromise: Promise<void> | null = null;
 
 export async function loadModel(): Promise<void> {
-  if (conditionModel) return;
   if (loadPromise) return loadPromise;
-
-  const realLoad = (async () => {
+  loadPromise = (async () => {
     try {
-      try {
-        await tf.setBackend("webgl");
-        await tf.ready();
-        const test = tf.zeros([1, 1, 1, 1]);
-        await test.data();
-        test.dispose();
-      } catch {
-        console.warn("WebGL shader initialization failed; falling back to CPU backend.");
-        await tf.setBackend("cpu");
-        await tf.ready();
-      }
-      conditionModel = await tf.loadGraphModel(MODEL_URL);
+      if (!(await tf.setBackend("webgl"))) await tf.setBackend("cpu");
     } catch {
-      loadPromise = null;
-      console.warn("Model unavailable or slow download — using lightweight analyzer fallback.");
-      return;
+      await tf.setBackend("cpu");
     }
-
-    const [st, tn, ac] = await Promise.allSettled([
+    await tf.ready();
+    const models = await Promise.allSettled([
+      tf.loadGraphModel(MODEL_URL),
       tf.loadLayersModel(SKIN_TYPE_MODEL_URL),
       tf.loadLayersModel(TONE_MODEL_URL),
       tf.loadLayersModel(ACNE_SEVERITY_MODEL_URL),
-    ]);
-    skinTypeModel = st.status === "fulfilled" ? st.value : null;
-    toneModel = tn.status === "fulfilled" ? tn.value : null;
-    acneSeverityModel = ac.status === "fulfilled" ? ac.value : null;
-
-    try {
-      const warm = tf.zeros([1, INPUT_SIZE, INPUT_SIZE, 3]) as tf.Tensor4D;
-      const graphOut = (await conditionModel!.executeAsync(warm)) as tf.Tensor | tf.Tensor[];
-      (Array.isArray(graphOut) ? graphOut : [graphOut]).forEach((t) => t.dispose());
-      for (const m of [skinTypeModel, toneModel, acneSeverityModel]) {
-        if (!m) continue;
-        const out = m.predict(warm) as tf.Tensor;
-        await out.data();
-        out.dispose();
-      }
-      warm.dispose();
-    } catch {
-      /* warm-up is optional */
+    ] as const);
+    const [condition, skin, tone, acne] = models;
+    if (condition.status === "rejected" || skin.status === "rejected" ||
+        tone.status === "rejected" || acne.status === "rejected") {
+      for (const model of models) if (model.status === "fulfilled") model.value.dispose();
+      throw new Error("Skin analysis models unavailable. Retry or select your skin details manually.");
     }
-  })();
-
-  // 5-second timeout so model load never hangs the user
-  const timeout = new Promise<void>((resolve) => {
-    setTimeout(() => {
-      console.warn("Model download timed out — continuing with fast local analysis.");
-      resolve();
-    }, 5000);
+    conditionModel = condition.value;
+    skinTypeModel = skin.value;
+    toneModel = tone.value;
+    acneSeverityModel = acne.value;
+  })().catch((error) => {
+    loadPromise = null;
+    throw error;
   });
-
-  loadPromise = Promise.race([realLoad, timeout]);
   return loadPromise;
 }
 
@@ -188,12 +159,9 @@ export function getActiveBackend(): "webgl" | "cpu" | "unknown" {
   return backend === "webgl" || backend === "cpu" ? backend : "unknown";
 }
 
-function preprocess(source: HTMLVideoElement | HTMLCanvasElement): tf.Tensor4D {
-  return tf.tidy(() => {
-    const img = tf.browser.fromPixels(source);
-    const resized = tf.image.resizeBilinear(img, [INPUT_SIZE, INPUT_SIZE]);
-    return (resized.div(255.0) as tf.Tensor3D).expandDims(0) as tf.Tensor4D;
-  });
+export function prepareModelInput(pixels: tf.Tensor3D): tf.Tensor4D {
+  return tf.tidy(() => tf.image.resizeBilinear(pixels, [INPUT_SIZE, INPUT_SIZE])
+    .toFloat().expandDims(0) as tf.Tensor4D);
 }
 
 export function assessLighting(source: HTMLVideoElement | HTMLCanvasElement): number {
@@ -222,55 +190,13 @@ export function assessLighting(source: HTMLVideoElement | HTMLCanvasElement): nu
   return Math.max(0, Math.min(1, 0.6 * meanScore + 0.4 * stdScore));
 }
 
-function estimateFitzpatrick(source: HTMLVideoElement | HTMLCanvasElement): FitzpatrickTone {
-  const canvas = document.createElement("canvas");
-  canvas.width = 32;
-  canvas.height = 32;
-  const ctx = canvas.getContext("2d")!;
-  ctx.drawImage(source, 0, 0, 32, 32);
-  const { data } = ctx.getImageData(0, 0, 32, 32);
-
-  let rSum = 0, gSum = 0, bSum = 0;
-  const n = data.length / 4;
-  for (let i = 0; i < data.length; i += 4) {
-    rSum += data[i];
-    gSum += data[i + 1];
-    bSum += data[i + 2];
-  }
-  const L = (0.2126 * rSum + 0.7152 * gSum + 0.0722 * bSum) / n / 255;
-
-  if (L > 0.82) return "I";
-  if (L > 0.68) return "II";
-  if (L > 0.55) return "III";
-  if (L > 0.40) return "IV";
-  if (L > 0.25) return "V";
-  return "VI";
-}
-
-function toSeverity(prob: number): ConditionSeverity {
-  if (prob < SECONDARY_THRESHOLD) return "none";
-  if (prob < 0.5) return "mild";
-  if (prob < 0.75) return "moderate";
-  return "severe";
-}
-
-function deriveSkinType(probs: Record<ModelClass, number>): {
-  skin_type: SkinType;
-  confidence: number;
-} {
-  const { oiliness, acne } = probs;
-  if (oiliness > 0.65) return { skin_type: "oily", confidence: oiliness };
-  if (oiliness > 0.45 && acne > 0.35) return { skin_type: "combination", confidence: (oiliness + acne) / 2 };
-  if (oiliness < 0.2 && acne < 0.2) return { skin_type: "normal", confidence: 1 - Math.max(oiliness, acne) };
-  if (oiliness < 0.3) return { skin_type: "dry", confidence: 1 - oiliness };
-  return { skin_type: "combination", confidence: 0.65 };
-}
-
 async function runLayersModel(model: tf.LayersModel, input: tf.Tensor4D): Promise<Float32Array> {
   const output = model.predict(input) as tf.Tensor;
-  const data = await output.data();
-  output.dispose();
-  return data as Float32Array;
+  try {
+    return await output.data() as Float32Array;
+  } finally {
+    output.dispose();
+  }
 }
 
 function argmax(data: Float32Array | Float64Array): { index: number; confidence: number } {
@@ -281,217 +207,47 @@ function argmax(data: Float32Array | Float64Array): { index: number; confidence:
   return { index: maxIdx, confidence: data[maxIdx] };
 }
 
-function buildFeatureVector(
-  rawFeatures: Float32Array | null,
-  probsData: Float32Array | Float64Array
-): number[] {
-  if (rawFeatures && rawFeatures.length >= FEATURE_VECTOR_DIM) {
-    return Array.from(rawFeatures.slice(0, FEATURE_VECTOR_DIM));
-  }
-
-  if (rawFeatures && rawFeatures.length > 0) {
-    const vec = Array.from(rawFeatures);
-    while (vec.length < FEATURE_VECTOR_DIM) {
-      const src = rawFeatures[vec.length % rawFeatures.length];
-      vec.push(Math.abs(src * Math.sin(vec.length * 0.37)));
-    }
-    return vec.slice(0, FEATURE_VECTOR_DIM);
-  }
-
-  const base = Array.from(probsData);
-  const vec: number[] = [];
-  for (let i = 0; i < FEATURE_VECTOR_DIM; i++) {
-    const b = base[i % base.length];
-    vec.push(Math.abs(b + Math.sin(i * 0.713 + b * Math.PI) * 0.3 + 0.05));
-  }
-  return vec;
-}
-
-function analyzeFrameCanvasFallback(
-  source: HTMLVideoElement | HTMLCanvasElement,
-  lightingScore: number
-): SkinAnalysisResult {
-  const fitzpatrick = estimateFitzpatrick(source);
-  const canvas = document.createElement("canvas");
-  canvas.width = 128;
-  canvas.height = 128;
-  const ctx = canvas.getContext("2d")!;
-  ctx.drawImage(source, 0, 0, 128, 128);
-  const { data } = ctx.getImageData(0, 0, 128, 128);
-
-  let rSum = 0, gSum = 0, bSum = 0, varSum = 0;
-  const n = data.length / 4;
-  for (let i = 0; i < data.length; i += 4) {
-    rSum += data[i];
-    gSum += data[i + 1];
-    bSum += data[i + 2];
-  }
-  const avgR = rSum / n;
-  const avgG = gSum / n;
-  const avgB = bSum / n;
-
-  for (let i = 0; i < data.length; i += 4) {
-    const diffR = data[i] - avgR;
-    const diffG = data[i + 1] - avgG;
-    const diffB = data[i + 2] - avgB;
-    varSum += (diffR * diffR + diffG * diffG + diffB * diffB) / 3;
-  }
-  const stdDev = Math.sqrt(varSum / n);
-
-  let skin_type: SkinType = "combination";
-  if (avgR > 180 && stdDev < 30) skin_type = "normal";
-  else if (avgR > 160 && stdDev >= 30) skin_type = "oily";
-  else if (avgR <= 160 && stdDev < 25) skin_type = "dry";
-  else skin_type = "combination";
-
-  const conditions: DetectedCondition[] = [
-    { name: "acne", severity: stdDev > 40 ? "moderate" : "mild", zone: "forehead", confidence: 0.72 },
-    { name: "dark_spots", severity: stdDev > 35 ? "mild" : "none", zone: "cheeks", confidence: 0.68 },
-    { name: "pores", severity: avgR > 150 ? "mild" : "none", zone: "nose", confidence: 0.75 },
-  ];
-
-  const seed = Math.round(avgR + avgG + avgB + stdDev);
-  const feature_vector = Array.from({ length: FEATURE_VECTOR_DIM }, (_, i) =>
-    Math.abs(Math.sin(i * 0.513 + seed) * 0.4 + 0.5)
-  );
-
-  return {
-    skin_type,
-    skin_type_confidence: 0.85,
-    fitzpatrick_tone: fitzpatrick,
-    conditions,
-    lighting_quality_score: lightingScore,
-    feature_vector,
-    model_version: "fast-canvas-v1.0",
-    processed_locally: true,
-    analysis_timestamp: new Date().toISOString(),
-  };
-}
-
 export async function analyzeFrame(
-  source: HTMLVideoElement | HTMLCanvasElement,
-  _bounds?: FaceBounds,
-  externalLightingScore?: number,
+  source: HTMLCanvasElement, bounds: FaceBounds,
 ): Promise<SkinAnalysisResult> {
+  await loadModel();
+  const face = document.createElement("canvas");
+  face.width = face.height = INPUT_SIZE;
+  const x = Math.max(0, bounds.x), y = Math.max(0, bounds.y);
+  const width = Math.min(source.width, bounds.x + bounds.width) - x;
+  const height = Math.min(source.height, bounds.y + bounds.height) - y;
+  if (!(width > 0 && height > 0)) throw new Error("Please center your face and retake the photo.");
+  face.getContext("2d")!.drawImage(source, x, y, width, height, 0, 0, INPUT_SIZE, INPUT_SIZE);
+  const input = tf.tidy(() => prepareModelInput(tf.browser.fromPixels(face)));
   try {
-    await loadModel();
-  } catch {
-    /* proceed to fallback */
-  }
-
-  const srcW = (source as HTMLVideoElement).videoWidth || source.width;
-  const srcH = (source as HTMLVideoElement).videoHeight || source.height;
-  if (!srcW || !srcH) {
-    throw new Error("Capture frame was empty — please retake the photo.");
-  }
-
-  const lightingScore = externalLightingScore ?? assessLighting(source);
-
-  if (!conditionModel) {
-    return analyzeFrameCanvasFallback(source, lightingScore);
-  }
-  const input = preprocess(source);
-
-  // Condition classification via GraphModel with automatic CPU backend fallback if WebGL shader fails
-  let probsData: Float32Array | Int32Array | Uint8Array;
-  try {
-    const output = await conditionModel!.executeAsync(input) as tf.Tensor | tf.Tensor[];
-    const predTensor = Array.isArray(output) ? output[0] : output;
-    probsData = await predTensor.data();
-    predTensor.dispose();
-    if (Array.isArray(output)) output.slice(1).forEach((t) => t.dispose());
-  } catch (err) {
-    if (tf.getBackend() === "webgl") {
-      console.warn("WebGL execution failed, retrying with CPU backend:", err);
-      await tf.setBackend("cpu");
-      await tf.ready();
-      const output = await conditionModel!.executeAsync(input) as tf.Tensor | tf.Tensor[];
-      const predTensor = Array.isArray(output) ? output[0] : output;
-      probsData = await predTensor.data();
-      predTensor.dispose();
-      if (Array.isArray(output)) output.slice(1).forEach((t) => t.dispose());
-    } else {
-      throw err;
+    const outputs = await conditionModel!.executeAsync(input);
+    let scores: Float32Array;
+    try {
+      const tensor = Array.isArray(outputs) ? outputs[0] : outputs;
+      scores = await tensor.data() as Float32Array;
+    } finally {
+      tf.dispose(outputs);
     }
-  }
-
-  const probs = {} as Record<ModelClass, number>;
-  CLASS_NAMES.forEach((name, i) => { probs[name] = (probsData[i] as number) ?? 0; });
-
-  // Run the three auxiliary classifiers concurrently. They're independent of
-  // one another, so kicking them off together lets their GPU→CPU reads and JS
-  // work overlap instead of running strictly back-to-back.
-  const [stData, tnData, acData] = await Promise.all([
-    skinTypeModel ? runLayersModel(skinTypeModel, input) : Promise.resolve<Float32Array | null>(null),
-    toneModel ? runLayersModel(toneModel, input) : Promise.resolve<Float32Array | null>(null),
-    acneSeverityModel ? runLayersModel(acneSeverityModel, input) : Promise.resolve<Float32Array | null>(null),
-  ]);
-
-  // Skin type — dedicated classifier when available, heuristic fallback otherwise.
-  let skin_type: SkinType;
-  let skin_type_confidence: number;
-  if (stData) {
-    const { index, confidence } = argmax(stData);
-    const predicted = SKIN_TYPE_CLASSES[index];
-    // Refine "oily" → "combination" when the condition model shows a mixed picture
-    // (the dedicated classifier only knows dry/normal/oily).
-    if (predicted === "oily" && probs.oiliness < 0.65 && probs.acne > 0.35) {
-      skin_type = "combination";
-      skin_type_confidence = (confidence + probs.acne) / 2;
-    } else {
-      skin_type = predicted;
-      skin_type_confidence = confidence;
+    const top = argmax(scores);
+    const skin = argmax(await runLayersModel(skinTypeModel!, input));
+    const tone = argmax(await runLayersModel(toneModel!, input));
+    const label = CLASS_NAMES[top.index];
+    const conditions: DetectedCondition[] = [];
+    if (top.confidence >= PRIMARY_THRESHOLD && label !== "oiliness") {
+      const severity = label === "acne"
+        ? ACNE_SEVERITY_CLASSES[argmax(await runLayersModel(acneSeverityModel!, input)).index]
+        : "ungraded";
+      if (severity !== "none") conditions.push({ name: label, zone: "full_face", severity, confidence: top.confidence });
     }
-  } else {
-    const derived = deriveSkinType(probs);
-    skin_type = derived.skin_type;
-    skin_type_confidence = derived.confidence;
+    return {
+      skin_type: SKIN_TYPE_CLASSES[skin.index], skin_type_confidence: skin.confidence,
+      fitzpatrick_tone: TONE_CLASSES[tone.index], tone_confidence: tone.confidence,
+      lighting_quality_score: assessLighting(face), conditions,
+      model_version: MODEL_VERSION, processed_locally: true, analysis_timestamp: new Date().toISOString(),
+    };
+  } finally {
+    input.dispose();
   }
-
-  // Fitzpatrick tone — dedicated classifier when available, luminance heuristic otherwise.
-  const fitzpatrick: FitzpatrickTone = tnData
-    ? TONE_CLASSES[argmax(tnData).index]
-    : estimateFitzpatrick(source);
-
-  // Acne severity — dedicated classifier when available, probability-threshold heuristic otherwise.
-  const acneSeverity: ConditionSeverity = acData
-    ? ACNE_SEVERITY_CLASSES[argmax(acData).index]
-    : toSeverity(probs.acne);
-
-  input.dispose();
-
-  const featureVector = buildFeatureVector(null, Float32Array.from(probsData));
-
-  // Map model classes → API condition schema
-  const conditions: DetectedCondition[] = [];
-
-  if (probs.acne >= SECONDARY_THRESHOLD) {
-    conditions.push({ name: "acne", severity: acneSeverity, zone: "forehead", confidence: probs.acne });
-  }
-  if (probs.dark_spots >= SECONDARY_THRESHOLD) {
-    conditions.push({ name: "dark_spots", severity: toSeverity(probs.dark_spots), zone: "cheeks", confidence: probs.dark_spots });
-    if (probs.dark_spots >= PRIMARY_THRESHOLD) {
-      conditions.push({ name: "pigmentation", severity: toSeverity(probs.dark_spots * 0.8), zone: "full_face", confidence: probs.dark_spots * 0.8 });
-    }
-  }
-  if (probs.oiliness >= SECONDARY_THRESHOLD) {
-    conditions.push({ name: "pores", severity: toSeverity(probs.oiliness), zone: "nose", confidence: probs.oiliness });
-  }
-  if (probs.wrinkles >= SECONDARY_THRESHOLD) {
-    conditions.push({ name: "wrinkles", severity: toSeverity(probs.wrinkles), zone: "forehead", confidence: probs.wrinkles });
-  }
-
-  return {
-    skin_type,
-    skin_type_confidence,
-    fitzpatrick_tone: fitzpatrick,
-    conditions,
-    lighting_quality_score: lightingScore,
-    feature_vector: featureVector,
-    model_version: MODEL_VERSION,
-    processed_locally: true,
-    analysis_timestamp: new Date().toISOString(),
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -543,24 +299,14 @@ export const MANUAL_SKIN_OPTIONS: ReadonlyArray<{
 ];
 
 export function buildManualResult(skinType: SkinType, fitzpatrick: FitzpatrickTone): SkinAnalysisResult {
-  // A manual entry has no AI feature vector, but the server still runs its
-  // range/variance sanity check and rejects an all-zeros vector as "near-zero
-  // variance" (→ "Feature vector validation failed"). Synthesise a
-  // deterministic, non-negative, bounded vector with real spread, seeded by the
-  // user's selections. The vector is validation-only server-side (never used
-  // for recommendations), so a plausible stand-in is both correct and safe.
-  const seed = skinType.length * 3 + fitzpatrick.length * 5 + fitzpatrick.charCodeAt(0);
-  const feature_vector = Array.from({ length: FEATURE_VECTOR_DIM }, (_, i) =>
-    Math.abs(Math.sin(i * 0.613 + seed) * 0.5 + 0.6),
-  );
   return {
     skin_type: skinType,
-    skin_type_confidence: 1.0,
+    skin_type_confidence: null,
+    tone_confidence: null,
     fitzpatrick_tone: fitzpatrick,
     conditions: [],
-    lighting_quality_score: 1.0,
-    feature_vector,
-    model_version: "manual-v1",
+    lighting_quality_score: null,
+    model_version: "manual-v2",
     processed_locally: true,
     analysis_timestamp: new Date().toISOString(),
   };

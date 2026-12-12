@@ -12,7 +12,7 @@ import NextAuth, { type NextAuthConfig } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import { z } from "zod";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const API_URL = process.env.API_INTERNAL_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -109,6 +109,17 @@ const authConfig: NextAuthConfig = {
     }),
   ],
 
+  events: {
+    async signOut(event) {
+      if (!("token" in event) || !event.token?.accessToken) return;
+      const response = await fetch(API_URL + "/api/v1/auth/logout", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + event.token.accessToken, "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: event.token.refreshToken }),
+      });
+      if (!response.ok) console.warn("Backend session revocation failed", response.status);
+    },
+  },
   callbacks: {
     async jwt({ token, user, trigger, session }) {
       // Initial sign-in — seed token from authorize() return value
@@ -130,7 +141,11 @@ const authConfig: NextAuthConfig = {
       // after each onboarding step completes we push the new status into the JWT
       // so the edge middleware gate opens without waiting for a full re-login.
       if (trigger === "update" && (session as any)?.onboardingStatus) {
-        token.onboardingStatus = (session as any).onboardingStatus;
+        const res = await fetch(API_URL + "/api/v1/onboarding/status", {
+          headers: { Authorization: "Bearer " + token.accessToken },
+          cache: "no-store",
+        });
+        if (res.ok) token.onboardingStatus = (await res.json()).onboarding_status;
         return token;
       }
 

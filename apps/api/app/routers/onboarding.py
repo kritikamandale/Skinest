@@ -13,6 +13,9 @@ from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
+from sqlalchemy import select
+from app.models.questionnaire import QuestionnaireResponse
+from app.models.scan import SkinScan
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -60,6 +63,9 @@ async def advance_status(
     db: Annotated[AsyncSession, Depends(get_db)],
     current_user=Depends(get_current_user),
 ):
+    model = SkinScan if body.status == "scan_done" else QuestionnaireResponse
+    if not await db.scalar(select(model.id).where(model.user_id == current_user.id).limit(1)):
+        raise HTTPException(status_code=409, detail="Complete this step before advancing.")
     try:
         onboarding_service.advance_onboarding(current_user, body.status)
     except ValueError as exc:

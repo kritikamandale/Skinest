@@ -6,27 +6,9 @@ This platform is designed with **privacy-by-default** for Indian users. Face ima
 
 ---
 
-## Image Data — Lifecycle
+## Scan data
 
-```
-Capture ──▶ On-device TF.js analysis ──▶ 512-dim feature vector + labels sent to server
-   0s              < 5s (browser/device only)              never leaves the device as an image
-```
-
-1. **The raw face image never reaches our servers, ever.** Skin analysis (skin type, tone, condition
-   detection) runs entirely on-device in the browser via TensorFlow.js. Only the resulting 512-dimension
-   feature vector and classification labels — never pixel data — are transmitted to the API
-   (see `app/schemas/scan.py`: "Privacy contract: raw images are NEVER accepted by the API").
-2. Every stored scan record is persisted with `image_permanently_deleted = TRUE`, since no image was ever
-   received to begin with.
-3. **Dermatologist reviewers see only the structured analysis results** (skin type, detected conditions,
-   severities, confidence scores) — there is no image, blurred or otherwise, in the review queue.
-4. An earlier design (presigned S3 PUT + server-side EXIF strip + face-blur-before-review) was superseded
-   by the on-device architecture above and was never shipped; the corresponding upload/presign code path
-   in `app/services/image_processor.py` exists but has no route wired to it and is not part of the live
-   analysis flow.
-
----
+The camera crops the detected face and runs the models in the browser. The API receives the selected labels, available model scores, lighting score, timestamp and model version. Manual entries carry the user's selected skin type and tone. Legacy clients can still submit feature vectors. The raw photo stays on the device.
 
 ## Personal Data Collected
 
@@ -48,7 +30,7 @@ Capture ──▶ On-device TF.js analysis ──▶ 512-dim feature vector + la
 | **Access** | `GET /users/me` returns all stored personal data |
 | **Correction** | `PATCH /users/me` updates any profile field |
 | **Erasure** | `DELETE /users/me` permanently deletes account + cascade-deletes all data |
-| **Portability** | `GET /users/me/export` returns full data as JSON |
+| **Portability** | `GET /users/me/export` returns a ZIP containing account data as JSON |
 | **Withdraw consent** | Toggle in Profile settings disables analytics tracking |
 
 ---
@@ -82,10 +64,9 @@ Capture ──▶ On-device TF.js analysis ──▶ 512-dim feature vector + la
 
 | Processor | Data Shared | Purpose |
 |-----------|-------------|---------|
-| AWS S3 (Mumbai) | Temporary face image | Ephemeral storage during analysis |
 | AI LLM Engine | Skin analysis text results, questionnaire | Recommendation generation — no images sent |
 | Pinecone | Product text embeddings | Vector similarity search — no user data |
-| SendGrid | Email address | Transactional email |
+| Brevo, SMTP or Resend | Email address | Transactional email |
 | Sentry | Error stack traces (no PII) | Error monitoring |
 | PostHog | Anonymous usage events | Product analytics |
 

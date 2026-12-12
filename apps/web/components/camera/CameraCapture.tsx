@@ -33,11 +33,6 @@ const MODELS_CACHED_KEY = "skinest_models_cached_v1";
 // The user can skip the wait by tapping the shutter.
 const CAPTURE_SECONDS = 6;
 
-// Fallback: if no face is detected within this window of the camera becoming
-// ready (e.g. the face-detection model is unavailable on this device, or the
-// face just can't be detected), start the countdown anyway so the flow never
-// gets stuck waiting for a detection that will never arrive.
-const FACE_DETECT_GRACE_MS = 8000;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -488,32 +483,25 @@ export function CameraCapture({ onComplete, onCancel }: CameraCaptureProps) {
 
   // ---------------------------------------------------------------------------
   // Pre-load the on-device analysis models immediately on mount.
-  // Set a 3s safety timer so loading never blocks the shutter button or timer.
   // ---------------------------------------------------------------------------
   useEffect(() => {
     if (modelState !== "idle") return;
     setModelState("loading");
 
-    const timer = setTimeout(() => {
-      setModelState("ready");
-    }, 3000);
-
     loadSkinModel()
       .then(() => {
-        clearTimeout(timer);
         setModelState("ready");
         try {
           localStorage.setItem(MODELS_CACHED_KEY, "1");
         } catch { /* private mode */ }
       })
       .catch(() => {
-        clearTimeout(timer);
-        setModelState("ready");
+        setModelState("error");
       });
 
-    return () => clearTimeout(timer);
+
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [modelState]);
 
   const retryModelLoad = useCallback(() => setModelState("idle"), []);
 
@@ -526,25 +514,14 @@ export function CameraCapture({ onComplete, onCancel }: CameraCaptureProps) {
   const faceDetected = faceGuide.bounds !== null;
 
   useEffect(() => {
-    if (!cameraReady || autoStartedRef.current) return;
-
-    // Preferred trigger: a face is detected → begin the countdown immediately.
-    if (faceDetected) {
+    if (!cameraReady || !faceDetected || lighting.quality === "poor") {
+      autoStartedRef.current = false;
+      setAutoCountdown(null);
+    } else if (!autoStartedRef.current && modelState === "ready") {
       autoStartedRef.current = true;
       setAutoCountdown(CAPTURE_SECONDS);
-      return;
     }
-
-    // Fallback: no face detected yet — arm a grace timer so devices without a
-    // working face detector (bounds stays null) still auto-capture eventually.
-    const graceTimer = setTimeout(() => {
-      if (!autoStartedRef.current) {
-        autoStartedRef.current = true;
-        setAutoCountdown(CAPTURE_SECONDS);
-      }
-    }, FACE_DETECT_GRACE_MS);
-    return () => clearTimeout(graceTimer);
-  }, [cameraReady, faceDetected]);
+  }, [cameraReady, faceDetected, lighting.quality, modelState]);
 
   // Tick down once per second and capture at zero. We stay in "active" status
   // the whole time, so the live oval and lighting guidance keep rendering.
@@ -579,7 +556,7 @@ export function CameraCapture({ onComplete, onCancel }: CameraCaptureProps) {
   const runCapture = useCallback(async () => {
     // Guard: the timer hitting zero and a shutter tap can race — only the first
     // one through proceeds.
-    if (capturingRef.current) return;
+    if (capturingRef.current || !faceGuide.bounds || lighting.quality === "poor") return;
     capturingRef.current = true;
     setAutoCountdown(null);
 
@@ -597,7 +574,7 @@ export function CameraCapture({ onComplete, onCancel }: CameraCaptureProps) {
     // as dataURL removes all metadata embedded in the original video frame.
     // Capture the frozen canvas now (video is still mounted) and analyze THAT —
     // the <video> unmounts as soon as we leave the countdown state.
-    const { dataUrl, canvas: frameCanvas } = captureExifStrippedFrame(video);
+    const { dataUrl, canvas: frameCanvas } = captureExifStrippedFrame(video, video.videoWidth, video.videoHeight);
 
     dispatch({ type: "ANALYZING", step: "Getting your photo ready…", progress: 15 });
     await tick();
@@ -607,9 +584,7 @@ export function CameraCapture({ onComplete, onCancel }: CameraCaptureProps) {
       await tick();
 
       dispatch({ type: "ANALYZING", step: "Looking closely at your skin…", progress: 55 });
-      const bounds = faceGuide.bounds ?? undefined;
-      const lightingScore = lighting.mean / 255;
-      const result = await analyzeFrame(frameCanvas, bounds, lightingScore);
+      const result = await analyzeFrame(frameCanvas, faceGuide.bounds);
 
       dispatch({ type: "ANALYZING", step: "Working out your skin type…", progress: 75 });
       await tick();
@@ -630,7 +605,7 @@ export function CameraCapture({ onComplete, onCancel }: CameraCaptureProps) {
   }, [faceGuide, lighting]);
 
   // ---------------------------------------------------------------------------
-  // Submit feature vector to API
+  // Submit scan results to API
   // ---------------------------------------------------------------------------
   const handleConfirm = useCallback(async () => {
     if (!state.result) return;
@@ -639,6 +614,7 @@ export function CameraCapture({ onComplete, onCancel }: CameraCaptureProps) {
     try {
       const { submitScan } = await import("@/lib/api/scan");
       const scanResponse = await submitScan(state.result);
+      if (scanResponse.bias_message) toast.warning(scanResponse.bias_message, { duration: 12000 });
       dispatch({ type: "DONE", scanId: scanResponse.scan_id });
       onComplete(state.result, scanResponse.scan_id);
     } catch (err) {
@@ -795,7 +771,7 @@ export function CameraCapture({ onComplete, onCancel }: CameraCaptureProps) {
               <div className="flex items-center gap-2.5 bg-cream/90 rounded-full px-4 py-2 backdrop-blur-md border border-deep-brown/15 shadow-sm">
                 <span className="w-3.5 h-3.5 rounded-full border-2 border-olive border-t-transparent animate-spin shrink-0" />
                 <span className="text-xs text-deep-brown font-medium">
-                  Initializing AI scanner… You can tap the shutter button anytime to take your photo.
+                  {modelState === "error" ? <button type="button" onClick={retryModelLoad}>Model download failed. Retry</button> : "Preparing on-device analysis..."}
                 </span>
               </div>
             </motion.div>
@@ -892,7 +868,7 @@ export function CameraCapture({ onComplete, onCancel }: CameraCaptureProps) {
                   <span className="text-olive font-bold capitalize">
                     {state.result.skin_type}
                   </span>{" "}
-                  (<span className="font-mono">{Math.round(state.result.skin_type_confidence * 100)}%</span> confidence)
+                  (<span className="font-mono">{Math.round((state.result.skin_type_confidence ?? 0) * 100)}%</span> model confidence). Tone and skin type are estimates from this photo.
                 </p>
                 <p className="text-deep-brown/80 text-sm">
                   Skin tone:{" "}
@@ -906,6 +882,10 @@ export function CameraCapture({ onComplete, onCancel }: CameraCaptureProps) {
                   </p>
                 )}
               </div>
+
+              <button type="button" className="text-sm underline" onClick={() => dispatch({ type: "FALLBACK" })}>
+                Enter my skin details manually
+              </button>
 
               {/* Privacy confirmation */}
               <p className="text-olive font-medium text-xs text-center max-w-xs">
@@ -1070,7 +1050,7 @@ export function CameraCapture({ onComplete, onCancel }: CameraCaptureProps) {
 
             <button
               onClick={runCapture}
-              disabled={!cameraReady}
+              disabled={!cameraReady || !faceDetected || lighting.quality === "poor" || modelState !== "ready"}
               className={`w-20 h-20 rounded-full border-4 backdrop-blur-md transition-all duration-300 flex items-center justify-center
                 ${cameraReady
                   ? "border-white/80 bg-white/10 hover:bg-white/20 active:scale-95 shadow-water"
@@ -1081,13 +1061,10 @@ export function CameraCapture({ onComplete, onCancel }: CameraCaptureProps) {
               <div className={`w-14 h-14 rounded-full ${cameraReady ? "bg-white" : "bg-white/30"}`} />
             </button>
 
-            <div className="text-xs w-24 text-left">
-              {cameraReady && (
-                autoCountdown !== null
-                  ? <span className="text-white/60">Tap to<br />capture now</span>
-                  : <span className="text-teal-400">Ready</span>
-              )}
-            </div>
+            <button type="button" className="w-24 text-xs underline text-white"
+              onClick={() => dispatch({ type: "FALLBACK" })}>
+              Enter manually
+            </button>
           </motion.div>
         )}
       </AnimatePresence>

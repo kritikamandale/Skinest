@@ -7,7 +7,7 @@ import { auth } from "@/lib/auth";
 // backend's auth dependency (get_current_user) can identify the caller.
 // ---------------------------------------------------------------------------
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const API_URL = process.env.API_INTERNAL_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
@@ -19,7 +19,7 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
  * without needing any client-side token plumbing.
  */
 function isSameOrigin(req: NextRequest): boolean {
-  const selfOrigin = req.nextUrl.origin;
+  const selfOrigin = process.env.NEXTAUTH_URL ? new URL(process.env.NEXTAUTH_URL).origin : req.nextUrl.origin;
   const origin = req.headers.get("origin");
   if (origin) return origin === selfOrigin;
 
@@ -87,10 +87,11 @@ async function handler(req: NextRequest, context: { params: Promise<{ path: stri
     return new NextResponse(null, { status: 204 });
   }
 
-  const responseBody = await upstream.text();
-  return new NextResponse(responseBody, {
+  const disposition = upstream.headers.get("content-disposition");
+  return new NextResponse(upstream.body, {
     status: upstream.status,
     headers: {
+      ...(disposition ? { "Content-Disposition": disposition } : {}),
       "Content-Type": upstream.headers.get("content-type") ?? "application/json",
     },
   });

@@ -58,7 +58,7 @@ export default function PrivacyPolicyPage() {
                 ["City / state", "Climate-aware skincare recommendations", "2 years after last login"],
                 ["Date of birth", "Age-appropriate recommendations", "2 years after last login"],
                 ["Skin tone classification", "Bias-adjusted AI analysis", "2 years after last login"],
-                ["512-dimension skin feature vector", "AI skin analysis (no image stored)", "1 year"],
+                ["Scan labels and available model scores", "Skin analysis and progress history", "Until account erasure or scheduled deletion"],
                 ["Lifestyle questionnaire answers", "Personalised recommendations", "2 years after last login"],
                 ["IP address", "Security — rate limiting, audit logs", "90 days"],
                 ["Device / browser (User-Agent)", "Security audit logs", "90 days"],
@@ -66,10 +66,7 @@ export default function PrivacyPolicyPage() {
               <div className="rounded-xl bg-teal-50 dark:bg-teal-900/20 border border-teal-200 dark:border-teal-800 p-4">
                 <p className="text-sm text-teal-800 dark:text-teal-300 font-medium flex items-start gap-2">
                   <Lock className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>Raw face images are <strong>never stored</strong>. Your camera captures a
-                  frame, our on-device model extracts a 512-number mathematical vector, and
-                  the image is discarded immediately. The vector cannot be reverse-engineered
-                  into a face image.</span>
+                  <span>Your camera frame stays on your device. The browser sends the skin analysis results and available scores when you confirm. Manual entries contain the skin type and tone you select.</span>
                 </p>
               </div>
             </div>
@@ -141,7 +138,7 @@ export default function PrivacyPolicyPage() {
               <span className="text-primary">5.</span> Who We Share Data With
             </h2>
             <DataTable rows={[
-              ["Groq API", "AI recommendation generation", "No personal data sent — only anonymised skin profile"],
+              ["Groq API", "AI recommendation generation", "Skin type, tone, city, climate, diagnoses, medication and allergen notes"],
               ["Pinecone", "Product similarity search", "Only product embeddings — no user data"],
               ["AWS S3 (Mumbai region)", "Temporary document storage", "DPA in place; data never leaves ap-south-1"],
               ["SendGrid", "Transactional emails", "Email address only; DPA in place"],

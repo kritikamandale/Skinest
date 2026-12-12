@@ -261,7 +261,7 @@ async def write_audit_log(
         entity_type=entity_type,
         entity_id=entity_id,
         ip_address=ip_address,
-        metadata_=metadata or {},
+        metadata_={key: value for key, value in (metadata or {}).items() if key == "role"},
     )
     db.add(log)
 

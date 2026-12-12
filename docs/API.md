@@ -37,8 +37,7 @@ All endpoints require `Authorization: Bearer <access_token>` unless marked **Pub
 
 | Method | Path | Description | Role |
 |--------|------|-------------|------|
-| POST | `/scan/upload-url` | Get presigned S3 PUT URL for image | USER+ |
-| POST | `/scan/analyze` | Submit TF.js result + S3 key → start server analysis | USER+ |
+| POST | `/scan/submit` | Save model predictions or manual selections and return the scan ID | USER+ |
 | GET | `/scan/{id}` | Get scan status + results | USER+ |
 | GET | `/scan/history` | List own scan history | USER+ |
 

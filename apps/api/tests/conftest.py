@@ -12,8 +12,9 @@ from httpx import AsyncClient, ASGITransport
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from app.main import app
 import os
+os.environ["SKIN_ENV_FILE"] = os.devnull
+from app.main import app
 from app.core.config import settings
 from app.core.database import Base, get_db
 from app.core.dependencies import get_redis
@@ -23,7 +24,7 @@ from app.core.security import hash_password as get_password_hash, create_access_
 from app.models.user import AuditLog, RefreshToken, User, UserProfile
 
 TEST_DATABASE_URL = os.getenv(
-    "DATABASE_URL",
+    "TEST_DATABASE_URL",
     "postgresql+asyncpg://postgres:postgres@localhost:5432/skin_analysis_test"
 )
 
@@ -41,13 +42,35 @@ def event_loop():
 
 @pytest_asyncio.fixture
 async def test_engine():
-    engine = create_async_engine(TEST_DATABASE_URL, echo=False)
-    async with engine.begin() as conn:
-        await conn.execute(text("DROP SCHEMA public CASCADE;"))
-        await conn.execute(text("CREATE SCHEMA public;"))
-        await conn.run_sync(Base.metadata.create_all)
-    yield engine
-    await engine.dispose()
+    from sqlalchemy.engine import make_url
+    from alembic.config import Config
+    from alembic import command
+
+    url = make_url(TEST_DATABASE_URL)
+    if url.host not in {"localhost", "127.0.0.1", "::1"} or not (url.database or "").endswith("_test"):
+        raise RuntimeError("TEST_DATABASE_URL must identify a local disposable *_test database")
+    # Public is hard-coded in migrations. Give each fixture its own database
+    # so neither a shared test database nor a parallel worker is ever reset.
+    name = "skin_test_" + uuid.uuid4().hex
+    control = create_async_engine(url, isolation_level="AUTOCOMMIT")
+    engine = create_async_engine(url.set(database=name))
+    try:
+        async with control.connect() as admin:
+            await admin.execute(text(f'CREATE DATABASE "{name}"'))
+        try:
+            async with engine.begin() as conn:
+                def migrate(connection):
+                    cfg = Config("alembic.ini")
+                    cfg.attributes["connection"] = connection
+                    command.upgrade(cfg, "head")
+                await conn.run_sync(migrate)
+            yield engine
+        finally:
+            await engine.dispose()
+            async with control.connect() as admin:
+                await admin.execute(text(f'DROP DATABASE "{name}"'))
+    finally:
+        await control.dispose()
 
 
 @pytest_asyncio.fixture

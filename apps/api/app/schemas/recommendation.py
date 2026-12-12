@@ -43,7 +43,7 @@ class EngineProductItem(BaseModel):
 
 class EngineOutput(BaseModel):
     """Full JSON structure returned by the recommendation engine."""
-    skin_score: float = Field(ge=0.0, le=100.0)
+    skin_score: Optional[float] = Field(default=None, ge=0.0, le=100.0)
     products: list[EngineProductItem]
     morning_routine: list[str] = Field(default_factory=list)
     night_routine: list[str] = Field(default_factory=list)

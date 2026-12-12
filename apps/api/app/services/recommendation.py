@@ -12,12 +12,13 @@ Flow:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
 from typing import Optional
 
-import numpy as np
+from app.ml.product_embeddings import text_to_hashing_vector
 
 from app.core.sanitization import looks_like_prompt_injection, sanitize_text
 import httpx
@@ -287,10 +288,11 @@ def _normalize_engine_output(parsed_dict: dict) -> None:
 class RecommendationService:
     def __init__(self) -> None:
         if not settings.groq_api_key:
-            logger.warning("GROQ_API_KEY not set — recommendations will fail until configured.")
+            logger.info("Using the local catalogue recommendation engine")
         self._pinecone_available = False
         self._pinecone_index = None
-        self._try_init_pinecone()
+        if settings.pinecone_api_key:
+            self._try_init_pinecone()
 
     def _try_init_pinecone(self) -> None:
         try:
@@ -313,6 +315,7 @@ class RecommendationService:
         user: User,
         db: AsyncSession,
     ) -> Recommendation:
+        await db.execute(select(User.id).where(User.id == user.id).with_for_update())
         # 0. Cache: reuse the stored recommendation for the same scan +
         # questionnaire instead of re-running the LLM (several seconds per
         # call and burns Groq free-tier quota). A new scan or retaken
@@ -367,6 +370,14 @@ class RecommendationService:
 
         # 3. Retrieve candidate products
         candidates_orm = await self._retrieve_candidates(scan, questionnaire, climate, db)
+        if routine and routine.known_allergens_text:
+            allergens = [a.strip().casefold() for a in routine.known_allergens_text.split(",") if a.strip()]
+            candidates_orm = [
+                p for p in candidates_orm if p.key_ingredients and
+                not any(a in ingredient.casefold() for a in allergens for ingredient in [*p.key_ingredients, *(p.key_actives or [])])
+            ]
+        if not candidates_orm:
+            raise ValueError("No suitable catalogue products found for this routine.")
         candidates_dicts = _products_to_dicts(candidates_orm)
 
         # 4. Call AI engine
@@ -375,8 +386,16 @@ class RecommendationService:
         # 5. Match AI generated names back to DB products
         matched_products = _match_products_to_db(engine_output.products, candidates_orm)
 
+        if not matched_products or any(product is None for _, product in matched_products):
+            engine_output = _build_deterministic_fallback(scan, questionnaire, climate, candidates_dicts)
+            matched_products = _match_products_to_db(engine_output.products, candidates_orm)
+        if not matched_products:
+            raise ValueError("No suitable catalogue products found for this routine.")
+
         # 6. Validate
         allergen_flags = _check_allergens(matched_products, routine)
+        if allergen_flags:
+            raise ValueError("Selected products conflict with your declared allergens.")
         ingredient_conflicts = _check_ingredient_conflicts(engine_output.products)
         if ingredient_conflicts:
             logger.warning(
@@ -402,6 +421,7 @@ class RecommendationService:
         needs_review = (
             engine_output.overall_confidence < 0.75
             or bool(diagnosed and any(d not in ("none", "prefer_not_to_say") for d in diagnosed))
+            or bool(routine and routine.known_allergens_text)
             or bool(allergen_flags)
             or bool(ingredient_conflicts)
             or injection_suspected
@@ -463,9 +483,10 @@ class RecommendationService:
         top_k: int,
     ) -> list[Product]:
         query_text = _build_skin_query_text(scan, questionnaire, climate)
-        query_vec = _text_to_hashing_vector(query_text, dims=1536)
+        query_vec = text_to_hashing_vector(query_text)
 
-        results = self._pinecone_index.query(
+        results = await asyncio.to_thread(
+            self._pinecone_index.query,
             vector=query_vec,
             top_k=top_k,
             include_metadata=True,
@@ -483,7 +504,10 @@ class RecommendationService:
         rows = await db.scalars(
             select(Product).where(Product.id.in_(product_ids), Product.is_active.is_(True))
         )
-        return list(rows.all())
+        products = {product.id: product for product in rows.all()}
+        if not products:
+            return await self._db_retrieve(scan, climate, db, top_k)
+        return [products[product_id] for product_id in product_ids if product_id in products]
 
     async def _db_retrieve(
         self,
@@ -501,7 +525,7 @@ class RecommendationService:
         climate_zone = climate.climate_zone if climate else None
 
         # Active conditions from scan
-        _active_conditions = [
+        active_conditions = [
             c.condition_name for c in (scan.conditions or []) if c.severity != "none"
         ]
 
@@ -529,12 +553,14 @@ class RecommendationService:
                     Product.climate_zones_suitable.contains(["tropical"])
                 )
 
-            rows = (await db.scalars(cat_stmt.limit(10))).all()
+            if active_conditions:
+                cat_stmt = cat_stmt.order_by(Product.targets_conditions.overlap(active_conditions).desc().nullslast())
+            rows = (await db.scalars(cat_stmt.order_by(Product.id).limit(max(1, top_k // len(essential_categories))))).all()
             for p in rows:
                 collected_products[p.id] = p
 
         # 2. If candidates are sparse, fetch general active products
-        if len(collected_products) < 15:
+        if len(collected_products) < top_k:
             general_stmt = select(Product).where(Product.is_active.is_(True)).limit(top_k)
             rows = (await db.scalars(general_stmt)).all()
             for p in rows:
@@ -651,7 +677,7 @@ class RecommendationService:
         )
         if not progress_exists:
             count_result = await db.execute(
-                select(func.count(ProgressScan.id)).where(
+                select(func.max(ProgressScan.scan_number)).where(
                     ProgressScan.user_id == user.id
                 )
             )
@@ -662,7 +688,8 @@ class RecommendationService:
                 user_id=user.id,
                 scan_id=scan.id,
                 scan_number=scan_number,
-                overall_score=getattr(scan, "overall_score", None) or engine_output.skin_score,
+                recommendation_id=rec.id,
+                overall_skin_score=engine_output.skin_score,
                 notes=f"Automatic progress log for scan #{scan_number}",
             )
             db.add(progress_scan)
@@ -671,7 +698,7 @@ class RecommendationService:
             prev_condition_map: dict[str, float] = {}
             if scan_number > 1:
                 prev_scan = await db.scalar(
-                    select(ProgressScan).where(
+                    select(ProgressScan).options(selectinload(ProgressScan.metrics)).where(
                         ProgressScan.user_id == user.id,
                         ProgressScan.scan_number == scan_number - 1,
                     )
@@ -681,6 +708,8 @@ class RecommendationService:
 
             severity_map_local = {"none": 0.0, "mild": 1.0, "moderate": 2.0, "severe": 3.0}
             for cond in (scan.conditions or []):
+                if cond.severity not in severity_map_local:
+                    continue
                 current_sev = float(severity_map_local.get(cond.severity, 0.0))
                 prev_val = prev_condition_map.get(cond.condition_name, current_sev)
                 improvement_pct = (
@@ -758,7 +787,7 @@ def _build_deterministic_fallback(
         c = cleansers[0]
         selected_items.append(EngineProductItem(
             category="cleanser",
-            name=c["product_name"],
+            name=c["name"],
             brand=c.get("brand_display") or c["brand"],
             reason=f"Gentle cleansing formulated for {skin_type} skin to clear impurities without stripping.",
             key_ingredient=(c.get("key_ingredients") or ["gentle cleanser"])[0],
@@ -777,7 +806,7 @@ def _build_deterministic_fallback(
         m = moisturisers[0]
         selected_items.append(EngineProductItem(
             category="moisturiser",
-            name=m["product_name"],
+            name=m["name"],
             brand=m.get("brand_display") or m["brand"],
             reason=f"Essential hydration and barrier repair tailored for {skin_type} skin.",
             key_ingredient=(m.get("key_ingredients") or ["hyaluronic acid"])[0],
@@ -796,7 +825,7 @@ def _build_deterministic_fallback(
         s = sunscreens[0]
         selected_items.append(EngineProductItem(
             category="sunscreen",
-            name=s["product_name"],
+            name=s["name"],
             brand=s.get("brand_display") or s["brand"],
             reason=f"Broad-spectrum photoprotection essential for preventing {primary_cond} and sun damage.",
             key_ingredient=(s.get("key_ingredients") or ["zinc oxide"])[0],
@@ -815,7 +844,7 @@ def _build_deterministic_fallback(
         sr = serums[0]
         selected_items.append(EngineProductItem(
             category=sr.get("category", "serum"),
-            name=sr["product_name"],
+            name=sr["name"],
             brand=sr.get("brand_display") or sr["brand"],
             reason=f"Targeted active treatment specifically addressing {primary_cond}.",
             key_ingredient=(sr.get("key_ingredients") or ["active treatment"])[0],
@@ -828,21 +857,14 @@ def _build_deterministic_fallback(
             confidence=0.90,
         ))
 
-    morning_r = [
-        f"Step 1: Cleanse with {selected_items[0].name}" if len(selected_items) > 0 else "Step 1: Cleanse",
-        f"Step 2: Hydrate with {selected_items[1].name}" if len(selected_items) > 1 else "Step 2: Moisturise",
-        f"Step 3: Protect with {selected_items[2].name}" if len(selected_items) > 2 else "Step 3: Sunscreen",
-    ]
-
-    night_r = [
-        f"Step 1: Cleanse with {selected_items[0].name}" if len(selected_items) > 0 else "Step 1: Cleanse",
-        f"Step 2: Treat with {selected_items[3].name} (from Week 5)" if len(selected_items) > 3 else "Step 2: Treatment",
-        f"Step 3: Moisturise with {selected_items[1].name}" if len(selected_items) > 1 else "Step 3: Moisturise",
-    ]
+    morning_r = [f"{item.name}: {item.usage}" for item in selected_items
+                 if item.time_of_day in ("morning", "both")]
+    night_r = [f"{item.name}: {item.usage}" for item in selected_items
+               if item.time_of_day in ("night", "both")]
 
     return EngineOutput(
-        skin_score=78.0,
-        overall_confidence=0.91,
+        skin_score=None,
+        overall_confidence=0.0,
         products=selected_items,
         morning_routine=morning_r,
         night_routine=night_r,
@@ -882,34 +904,12 @@ def _match_products_to_db(
     engine_items: list[EngineProductItem],
     candidates: list[Product],
 ) -> list[tuple[EngineProductItem, Optional[Product]]]:
-    name_map = {p.product_name.lower(): p for p in candidates}
-    brand_map: dict[str, list[Product]] = {}
-    for p in candidates:
-        brand_map.setdefault(p.brand.lower(), []).append(p)
-
-    results: list[tuple[EngineProductItem, Optional[Product]]] = []
-    for item in engine_items:
-        # Exact name match
-        match = name_map.get(item.name.lower())
-
-        # Partial name match (first 20 chars)
-        if match is None:
-            for db_name, product in name_map.items():
-                if item.name.lower()[:20] in db_name or db_name[:20] in item.name.lower():
-                    match = product
-                    break
-
-        # Fall back to brand + category
-        if match is None:
-            brand_products = brand_map.get(item.brand.lower(), [])
-            for p in brand_products:
-                if p.category == item.category:
-                    match = p
-                    break
-
-        results.append((item, match))
-
-    return results
+    by_identity = {
+        (p.product_name.casefold().strip(), brand.casefold().strip(), p.category): p
+        for p in candidates for brand in (p.brand, getattr(p, "brand_display", None) or p.brand)
+    }
+    return [(item, by_identity.get((item.name.casefold().strip(), item.brand.casefold().strip(), item.category)))
+            for item in engine_items]
 
 
 def _check_allergens(
@@ -975,17 +975,3 @@ def _build_skin_query_text(
         if climate.uv_index and climate.uv_index > 7:
             parts.append("high SPF sunscreen UV protection")
     return " ".join(parts)
-
-
-def _text_to_hashing_vector(text: str, dims: int = 1536) -> list[float]:
-    """
-    Deterministic text → float vector via feature hashing.
-    Consistent across calls with same text — suitable for Pinecone queries
-    when product embeddings were generated with the same method.
-    """
-    from sklearn.feature_extraction.text import HashingVectorizer  # lazy import
-
-    vectorizer = HashingVectorizer(n_features=dims, alternate_sign=False, norm="l2")
-    sparse = vectorizer.transform([text])
-    arr = sparse.toarray()[0].astype(np.float32)
-    return arr.tolist()

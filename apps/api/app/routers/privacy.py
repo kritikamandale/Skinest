@@ -92,8 +92,8 @@ async def erase_account(
     # Keep audit_logs — legally required records; nullify user_id foreign key
     await db.execute(
         text(
-            "UPDATE audit_logs SET user_id = NULL, "
-            "metadata = jsonb_set(COALESCE(metadata, '{}'), '{erased}', 'true') "
+            "UPDATE audit_logs SET ip_address = NULL, entity_id = NULL, "
+            "metadata = jsonb_build_object('erased', true) "
             "WHERE user_id = :uid"
         ),
         {"uid": user_id},
@@ -139,7 +139,7 @@ async def export_account_data(
     # Collect all user data via raw SQL so we're schema-agnostic
     tables = {
         "profile": "SELECT * FROM user_profiles WHERE user_id = :uid",
-        "scans": "SELECT id, created_at, skin_type, fitzpatrick_tone, analysis_confidence_score FROM skin_scans WHERE user_id = :uid",
+        "scans": "SELECT id, created_at, skin_type, raw_analysis_json->>'fitzpatrick_tone' AS fitzpatrick_tone, analysis_confidence_score FROM skin_scans WHERE user_id = :uid",
         "questionnaires": "SELECT * FROM questionnaire_responses WHERE user_id = :uid",
         "recommendations": "SELECT id, created_at, skin_score, estimated_monthly_cost_inr, requires_derm_review FROM recommendations WHERE user_id = :uid",
         "progress_scans": "SELECT * FROM progress_scans WHERE user_id = :uid",

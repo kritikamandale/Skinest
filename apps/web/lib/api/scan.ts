@@ -17,7 +17,7 @@ export interface ScanSubmitResponse {
   message: string;
   skin_type: string;
   fitzpatrick_tone: string;
-  confidence: number;
+  confidence: number | null;
   conditions_detected: number;
   bias_flag: boolean;
   bias_message: string | null;
@@ -88,7 +88,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 
 /**
  * Submit a completed skin analysis to the server.
- * Only the 512-dim feature vector and classification labels are sent — never the raw image.
+ * Sends structured predictions or manual selections.
  */
 export async function submitScan(result: SkinAnalysisResult): Promise<ScanSubmitResponse> {
   const body = {
@@ -102,7 +102,7 @@ export async function submitScan(result: SkinAnalysisResult): Promise<ScanSubmit
       confidence: c.confidence,
     })),
     lighting_quality_score: result.lighting_quality_score,
-    feature_vector: result.feature_vector,
+    tone_confidence: result.tone_confidence,
     model_version: result.model_version,
     processed_locally: true as const,
     analysis_timestamp: result.analysis_timestamp,

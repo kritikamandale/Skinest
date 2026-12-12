@@ -2,7 +2,7 @@ version: "3.9"
 
 # =============================================================================
 # AI SKIN ANALYSIS PLATFORM — PRODUCTION DOCKER COMPOSE
-# Usage: docker compose -f docker-compose.prod.yml up -d
+# Usage: docker compose --env-file ../.env.production -f docker-compose.prod.yml up -d
 # =============================================================================
 # All secrets are injected via env_file or environment — never hard-coded.
 # Services are networked: internal (db, cache, api) vs external (nginx only).
@@ -38,6 +38,7 @@ services:
       - no-new-privileges:true
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ${POSTGRES_TLS_DIR:?required}:/etc/postgres-tls:ro
     environment:
       POSTGRES_DB: ${POSTGRES_DB:?required}
       POSTGRES_USER: ${POSTGRES_USER:?required}
@@ -52,6 +53,8 @@ services:
         -c maintenance_work_mem=128MB
         -c wal_level=replica
         -c ssl=on
+        -c ssl_cert_file=/etc/postgres-tls/server.crt
+        -c ssl_key_file=/etc/postgres-tls/server.key
         -c log_connections=on
         -c log_disconnections=on
     healthcheck:
@@ -70,9 +73,11 @@ services:
 
   # PostgreSQL daily backup — dumps to S3 via pg_dump + aws s3 cp
   postgres-backup:
-    image: postgres:15-alpine
-    restart: "no"
-    networks: [internal]
+    build:
+      context: .
+      dockerfile: Dockerfile.backup
+    restart: unless-stopped
+    networks: [internal, external]
     environment:
       PGPASSWORD: ${POSTGRES_PASSWORD}
       AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
@@ -82,17 +87,20 @@ services:
       POSTGRES_HOST: postgres
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
-    entrypoint: >
-      sh -c "
-        FILENAME=skinanalysis_$$(date +%Y%m%d_%H%M%S).pgdump &&
-        pg_dump -h $$POSTGRES_HOST -U $$POSTGRES_USER -Fc $$POSTGRES_DB > /tmp/$$FILENAME &&
-        aws s3 cp /tmp/$$FILENAME s3://$$S3_BACKUP_BUCKET/$$FILENAME &&
-        echo 'Backup uploaded: '$$FILENAME
-      "
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        while true; do
+          file=skinanalysis_$$(date +%Y%m%d_%H%M%S).pgdump
+          pg_dump -h "$$POSTGRES_HOST" -U "$$POSTGRES_USER" -Fc "$$POSTGRES_DB" -f "/tmp/$$file"
+          aws s3 cp "/tmp/$$file" "s3://$$S3_BACKUP_BUCKET/$$file"
+          rm -f "/tmp/$$file"
+          sleep 86400
+        done
     depends_on:
       postgres:
         condition: service_healthy
-    profiles: [backup]   # Triggered by: docker compose --profile backup run postgres-backup
+    profiles: [backup]   # Enable the daily job with --profile backup up -d
 
   # ===========================================================================
   # Redis 7 — session cache, rate limiting, JTI blacklist
@@ -111,7 +119,7 @@ services:
         --appendonly yes
         --appendfsync everysec
         --maxmemory 256mb
-        --maxmemory-policy allkeys-lru
+        --maxmemory-policy noeviction
         --loglevel warning
     healthcheck:
       test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
@@ -130,7 +138,7 @@ services:
   clamav:
     image: clamav/clamav:stable
     restart: always
-    networks: [internal]
+    networks: [internal, external]
     security_opt:
       - no-new-privileges:true
     volumes:
@@ -159,7 +167,7 @@ services:
       dockerfile: Dockerfile
       target: production
     restart: always
-    networks: [internal]
+    networks: [internal, external]
     env_file:
       - ../.env.production
     environment:
@@ -168,16 +176,6 @@ services:
       CLAMAV_HOST: clamav
       CLAMAV_PORT: "3310"
       CLAMAV_ENABLED: "true"
-    command: >
-      gunicorn app.main:app
-        --worker-class uvicorn.workers.UvicornWorker
-        --workers 4
-        --bind 0.0.0.0:8000
-        --timeout 120
-        --keep-alive 5
-        --access-logfile -
-        --error-logfile -
-        --log-level warning
     depends_on:
       postgres:
         condition: service_healthy
@@ -186,7 +184,7 @@ services:
       clamav:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -204,8 +202,8 @@ services:
   # ===========================================================================
   nextjs:
     build:
-      context: ../apps/web
-      dockerfile: Dockerfile
+      context: ..
+      dockerfile: apps/web/Dockerfile
       target: production
     restart: always
     networks: [internal, external]
@@ -213,10 +211,10 @@ services:
       - ../.env.local.production
     environment:
       NODE_ENV: production
+      API_INTERNAL_URL: http://fastapi:8000
       NEXT_PUBLIC_API_URL: ""    # Proxied via Nginx — internal traffic
-    command: node server.js
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 30s
       timeout: 10s
       retries: 3

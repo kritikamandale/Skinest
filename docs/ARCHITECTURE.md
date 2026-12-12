@@ -2,7 +2,7 @@
 
 ## Overview
 
-The platform is a **monorepo** containing a Next.js 14 frontend and a FastAPI backend, connected via REST. AI inference runs at two layers: **in-browser** (TensorFlow.js for instant feedback) and **server-side** (scikit-learn + OpenCV for validated results, Claude API for recommendations).
+The Next.js 15 frontend runs four TensorFlow.js classifiers in the browser. FastAPI validates submitted predictions, stores scan records and generates recommendations with the catalogue and optional Groq service.
 
 ---
 
@@ -14,7 +14,7 @@ The platform is a **monorepo** containing a Next.js 14 frontend and a FastAPI ba
 │                                                                 │
 │  ┌──────────────┐   ┌──────────────────┐   ┌────────────────┐  │
 │  │  Camera API  │──▶│  TF.js Skin      │──▶│  React UI      │  │
-│  │  (WebRTC)    │   │  Classifier      │   │  (Next.js 14)  │  │
+│  │  (WebRTC)    │   │  Classifier      │   │  (Next.js 15)  │  │
 │  └──────────────┘   └──────────────────┘   └───────┬────────┘  │
 │                                                     │           │
 └─────────────────────────────────────────────────────┼───────────┘
@@ -51,28 +51,11 @@ The platform is a **monorepo** containing a Next.js 14 frontend and a FastAPI ba
 ## Request Data Flow — Full Scan Cycle
 
 ```
-1. USER OPENS CAMERA (browser)
-   └─▶ WebRTC MediaStream captured via react-webcam
-   └─▶ TF.js loads skin model from /public/models/ (cached after first load)
-
-2. FRAME CAPTURE & IN-BROWSER ANALYSIS
-   └─▶ TF.js classifies: skin type (dry/oily/combination/normal/sensitive)
-   └─▶ Detected conditions: acne, pigmentation, dark circles, uneven tone
-   └─▶ Confidence scores returned instantly (< 200ms)
-
-3. IMAGE UPLOAD (privacy-first pipeline)
-   └─▶ Image → Sharp (server-side): EXIF stripped, resized to 512×512
-   └─▶ POST /api/v1/scan/upload → FastAPI
-   └─▶ FastAPI generates S3 presigned PUT URL (60s expiry)
-   └─▶ Client uploads directly to S3 (skips FastAPI for bandwidth)
-   └─▶ S3 key stored in DB with scan record
-
-4. SERVER-SIDE VALIDATION
-   └─▶ FastAPI downloads image from S3 via presigned GET URL
-   └─▶ OpenCV preprocessing (lighting normalization, face crop)
-   └─▶ scikit-learn model validates TF.js result
-   └─▶ Analysis result written to PostgreSQL (scan table)
-   └─▶ S3 deletion scheduled (60s TTL lifecycle policy)
+1. The user enables the camera and captures a frame with a detected face.
+2. The browser crops the face and runs the skin type, tone, condition and acne severity models.
+3. The client posts labels, available scores and model metadata to /api/v1/scan/submit.
+   Users can also submit self-reported labels through the manual entry flow.
+4. FastAPI validates and saves the scan and its conditions in PostgreSQL.
 
 5. QUESTIONNAIRE
    └─▶ User answers 12 questions: sleep quality, diet, stress, water intake,
@@ -80,20 +63,10 @@ The platform is a **monorepo** containing a Next.js 14 frontend and a FastAPI ba
    └─▶ POST /api/v1/questionnaire → stored in PostgreSQL
    └─▶ Climate data fetched from OpenWeatherMap by user's city (cached Redis)
 
-6. RECOMMENDATION ENGINE (Groq AI Engine)
-   └─▶ FastAPI builds structured prompt:
-       - Skin analysis results
-       - Questionnaire answers
-       - Climate/AQI data
-       - User profile (age, gender, skin tone)
-   └─▶ Groq LLM API returns:
-       - 3 product recommendations per category
-       - Ingredients to use / avoid
-       - Morning & night skincare routine
-       - Lifestyle changes
-   └─▶ Product embedding similarity search in Pinecone
-       refines to available Nykaa/Minimalist/Dermaco SKUs
-   └─▶ Recommendations stored in PostgreSQL
+6. RECOMMENDATION ENGINE
+   Retrieve active catalogue products from PostgreSQL or optional Pinecone.
+   Filter declared allergens against available ingredient data.
+   Generate a routine with Groq or the local fallback and save the matched products.
 
 7. DERMATOLOGIST REVIEW (async)
    └─▶ Case added to review queue in PostgreSQL
@@ -117,10 +90,12 @@ users
   id, email, password_hash, role, name, age, gender, skin_tone,
   city, created_at, last_login
 
-scans
-  id, user_id, skin_type, conditions[], confidence_scores{},
-  tfjs_result{}, server_result{}, s3_key (deleted after 60s),
-  status, created_at
+skin_scans
+  id, user_id, skin_type, analysis_confidence_score, lighting_quality_score,
+  raw_analysis_json, scan_timestamp, created_at
+
+skin_conditions
+  id, scan_id, condition_name, severity, affected_zone, confidence_score
 
 questionnaire_responses
   id, user_id, scan_id, sleep_quality, diet_score, stress_level,
@@ -136,8 +111,8 @@ products
   ingredients[], price_inr, image_url, affiliate_url, embedding_id,
   active
 
-progress_logs
-  id, user_id, week_number, photo_s3_key, self_rating, notes, created_at
+progress_scans
+  id, user_id, scan_id, recommendation_id, scan_number, overall_skin_score, scanned_at
 
 dermatologist_reviews
   id, scan_id, dermatologist_id, status, notes, modified_recommendations{},
@@ -195,7 +170,7 @@ Production:
          │                         │  Neon/RDS   │  PostgreSQL
          │                         │  Upstash    │  Redis
          │                         │  Pinecone   │  Vectors
-         │                         │  AWS S3     │  Images (ephemeral)
+         │                         │  AWS S3     │  Optional storage
          │                         └─────────────┘
          │
    Sentry + PostHog (observability)
@@ -209,7 +184,7 @@ Production:
 |-------|---------|
 | Auth | JWT HS256, refresh token rotation, HttpOnly cookies |
 | Transport | TLS 1.3 (HTTPS everywhere) |
-| Images | EXIF stripped, S3 presigned URLs (60s), auto-deleted |
+| Camera frames | Processed locally in the browser |
 | API | Rate limiting (Redis sliding window), input validation (Pydantic) |
 | Database | Parameterized queries (SQLAlchemy ORM), no raw SQL |
 | Secrets | Environment variables only — never in code |

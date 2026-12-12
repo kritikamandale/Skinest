@@ -2,6 +2,7 @@
 All models import Base from app.models.base; this module wires the engine.
 """
 
+from fastapi import Depends
 import contextvars
 import uuid
 from typing import AsyncGenerator, Optional
@@ -135,6 +136,9 @@ def _apply_rls_context(session, transaction, connection):
     `set_config(..., is_local=true)` resets automatically at transaction end, so
     nothing leaks across pooled connections.
     """
+    if session.info.get("auth_lookup"):
+        connection.execute(text("SELECT set_config('app.rls_bypass', 'on', true)"))
+        return
     if _current_user_id.get() is None and not _rls_bypass.get():
         return  # no user context (e.g. login/register) — leave settings unset
     sql, params = _rls_statement()
@@ -162,6 +166,12 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
         except Exception:
             await session.rollback()
             raise
+
+
+async def get_auth_db(db: AsyncSession = Depends(get_db)):
+    """Credential verification and recovery start before a user ID is known."""
+    db.info["auth_lookup"] = True
+    return db
 
 
 async def create_all_tables() -> None:

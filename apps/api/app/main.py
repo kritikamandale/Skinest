@@ -72,6 +72,11 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if settings.is_prod_like:
+        from sqlalchemy import text
+        async with engine.connect() as connection:
+            if not await connection.scalar(text("SELECT row_security_active('public.users'::regclass)")):
+                raise RuntimeError("APP_DATABASE_URL must use a runtime role with active row-level security")
     if settings.is_development and settings.db_auto_create:
         try:
             # DDL requires the privileged (schema-owner) engine, not the
