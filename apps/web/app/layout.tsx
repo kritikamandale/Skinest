@@ -38,6 +38,13 @@ export const metadata: Metadata = {
     locale: "en_IN",
     siteName: "Skinest",
     url: "/",
+    images: [{
+      url: "/images/skinest-homepage-preview.jpg",
+      width: 1680,
+      height: 880,
+      type: "image/jpeg",
+      alt: "Skinest homepage with the Personalised Skincare, Just for You headline and Analyse My Skin button",
+    }],
   },
   icons: {
     icon: [
