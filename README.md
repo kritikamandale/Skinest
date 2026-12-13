@@ -1,163 +1,83 @@
-# AI Skin Analysis Platform
+﻿# Skinest
 
-A skin analysis and product recommendation platform for Indian users. The browser analyzes a camera frame, the user supplies lifestyle context, and the recommendation service selects catalogue products from **Nykaa**, **Minimalist**, and **Dermaco**.
+Skinest helps people in India build a skincare routine from a browser-based skin scan, their daily habits, and products available locally.
 
----
+**[Open the live Skinest app →](https://skiinest.vercel.app/)**
 
-## Architecture Overview
+## Try a skin analysis
 
+1. Choose **Analyse My Skin** on the home page and follow the account prompts.
+2. Use your camera for a scan, or enter your skin concerns manually. For camera scans, the browser processes the frame locally and sends structured predictions to the API.
+3. Answer the lifestyle questionnaire. Skinest uses your answers and scan results to suggest products from Nykaa, Minimalist, and Dermaco.
+4. Open your roadmap to see your morning and evening routine. Return to your history and progress views to compare scans over time.
+
+Dermatologists have a separate case-review queue. Administrators manage the product catalogue and platform analytics.
+
+## Run locally with Docker
+
+Install Docker with Compose v2. From a terminal, clone the repository and create the local configuration file.
+
+```sh
+git clone https://github.com/kritikamandale/Skinest.git
+cd Skinest
+cp .env.example .env.local
 ```
-skin-analysis-platform/
-├── apps/
-│   ├── web/          Next.js 15 (App Router) — frontend
-│   └── api/          FastAPI (Python 3.11) — backend
-├── packages/
-│   └── shared-types/ Shared TypeScript types
-├── infrastructure/   Docker Compose + Nginx configs
-└── docs/             Architecture, API, and privacy docs
+
+In PowerShell, use `Copy-Item .env.example .env.local` for the copy step. In `.env.local`, set `POSTGRES_PASSWORD` and `REDIS_PASSWORD`, and generate separate random values for `SECRET_KEY`, `JWT_SECRET_KEY`, and `NEXTAUTH_SECRET`.
+
+```sh
+docker compose --env-file .env.local -f infrastructure/docker-compose.yml up --build
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full data-flow diagram.
+Compose starts PostgreSQL, Redis, the API, the web app, and Nginx. The API runs its Alembic migrations on startup. Open the [local web app](http://localhost:3000) or explore the endpoints in the [local API docs](http://localhost:8000/docs).
 
----
+## Develop outside Docker
 
-## Prerequisites
+To run the web app and API directly, use Node.js 20+, pnpm 9.12.3, and Python 3.11. The commands below start only PostgreSQL and Redis in Docker. Run them from the repository root after configuring `.env.local` as above.
 
-| Tool | Version |
-|------|---------|
-| Node.js | ≥ 20.x |
-| pnpm | ≥ 9.x |
-| Python | 3.11.x |
-| Docker | ≥ 26.x |
-| Docker Compose | ≥ 2.x |
-
----
-
-## Quick Start (Development)
-
-### 1. Clone & install
-
-```bash
-git clone <repo-url> skin-analysis-platform
-cd skin-analysis-platform
-
-# Install JS deps (monorepo via pnpm workspaces)
+```sh
 pnpm install
+cp .env.local.example apps/web/.env.local
+cp apps/api/.env.example apps/api/.env
+docker compose --env-file .env.local -f infrastructure/docker-compose.yml up -d postgres redis
+```
 
-# Install Python deps
+Set `NEXTAUTH_SECRET` in `apps/web/.env.local`. In `apps/api/.env`, set the API secrets and update `DATABASE_URL` and `REDIS_URL` to match the database name, username, and passwords in the root configuration.
+
+In one terminal, start the API. On Windows, activate the virtual environment with `.\.venv\Scripts\Activate.ps1` in place of the `source` command.
+
+```sh
 cd apps/api
 python -m venv .venv
-source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-cd ../..
-```
-
-### 2. Configure environment
-
-```bash
-cp .env.example .env.local
-cp apps/api/.env.example apps/api/.env
-cp .env.local.example apps/web/.env.local
-```
-
-Set the PostgreSQL and Redis passwords in the root `.env.local`. In `apps/api/.env`, set `DATABASE_URL` and `REDIS_URL` to match those local services, including the database name. Set `NEXTAUTH_SECRET` for the web app and Compose.
-
-### 3. Start infrastructure (Postgres + Redis)
-
-```bash
-cd infrastructure
-docker compose --env-file ../.env.local up postgres redis -d
-cd ..
-```
-
-### 4. Run database migrations
-
-```bash
-cd apps/api
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 alembic upgrade head
-cd ../..
-```
-
-### 5. Start development servers
-
-```bash
-# In one terminal, from the repository root
-pnpm --filter @skin-analysis/web dev      # http://localhost:3000
-
-# In a second terminal with the API virtual environment active
-cd apps/api
 python -m uvicorn app.main:app --reload --port 8000
 ```
 
-### 6. Full Docker stack
+In a second terminal, start the web app from the repository root.
 
-```bash
-cd infrastructure
-docker compose --env-file ../.env.local up --build
+```sh
+pnpm --filter @skin-analysis/web dev
 ```
 
-Nginx reverse-proxies everything through `http://localhost:80`.
+## Repository guide
 
----
+| Directory | What lives there |
+| --- | --- |
+| [apps/web](apps/web) | Next.js and TypeScript interface, browser-based scan, and progress views |
+| [apps/api](apps/api) | FastAPI endpoints, recommendation logic, SQLAlchemy models, and Alembic migrations |
+| [packages/shared-types](packages/shared-types) | Shared TypeScript types |
+| [infrastructure](infrastructure) | Docker Compose services and Nginx configuration |
 
-## Useful Commands
+For implementation details, read the [architecture overview](docs/ARCHITECTURE.md), [API reference](docs/API.md), or [scan data and privacy guide](docs/DATA_PRIVACY.md).
 
-```bash
-# Type checking
-pnpm type-check
+### Development checks
 
-# Linting
-pnpm lint
-
-# Unit tests
-pnpm test
-
-# E2E tests (Playwright)
-pnpm test:e2e
-
-# Python tests
-cd apps/api && pytest
-
-# Generate new DB migration
-cd apps/api && alembic revision --autogenerate -m "description"
-```
-
----
-
-## Stakeholder Roles
-
-| Role | Access |
-|------|--------|
-| **User** | Camera scan, questionnaire, results, roadmap, progress |
-| **Dermatologist** | Review queue, case approval/rejection |
-| **Admin** | Full platform control, product management, analytics |
-
----
-
-## Image Privacy
-
-The browser processes camera frames locally. The scan API receives structured predictions or manual selections and stores the scan record in PostgreSQL.
-
-See [the data privacy documentation](docs/DATA_PRIVACY.md) for the data flow.
-
----
-
-## Tech Stack
-
-- **Frontend**: Next.js 15, TypeScript, Tailwind CSS, shadcn/ui, Framer Motion
-- **Backend**: FastAPI, Pydantic v2, SQLAlchemy 2.0
-- **AI/ML**: TensorFlow.js (in-browser), scikit-learn + OpenCV (server), Groq LLM API (recommendations)
-- **Databases**: PostgreSQL 15, Redis 7, Pinecone (vectors)
-- **Auth**: NextAuth.js v5 (JWT + refresh token rotation)
-- **Storage**: AWS S3 (ephemeral — Mumbai region)
-- **Deployment**: Docker Compose (dev), Vercel (frontend), Railway/Render (backend)
-- **Testing**: Vitest, Pytest, Playwright
-- **Monitoring**: Sentry, PostHog
-
----
-
-## Documentation
-
-- [Architecture & Data Flow](docs/ARCHITECTURE.md)
-- [API Reference](docs/API.md)
-- [Data Privacy & Compliance](docs/DATA_PRIVACY.md)
+| Check | Command | Run from |
+| --- | --- | --- |
+| TypeScript | `pnpm type-check` | Repository root |
+| Lint | `pnpm lint` | Repository root |
+| Web unit tests | `pnpm test` | Repository root |
+| Browser tests | `pnpm test:e2e` | Repository root |
+| API tests | `python -m pytest` | `apps/api`, with the virtual environment active |
